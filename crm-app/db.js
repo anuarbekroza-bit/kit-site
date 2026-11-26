@@ -118,6 +118,70 @@ const MIGRATIONS = [
   CREATE INDEX idx_sale_items_sale ON sale_items(sale_id);
   CREATE INDEX idx_variants_product ON variants(product_id);
   CREATE INDEX idx_moves_variant ON stock_moves(variant_id);
+  `,
+  // 2 — WhatsApp: клиенты, сделки, переписка, уведомления в Telegram
+  `
+  CREATE TABLE clients (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    phone TEXT UNIQUE,               -- только настоящий номер, формат +7…
+    wa_lid TEXT UNIQUE,              -- WhatsApp-ID вида …@lid (не телефон)
+    wa_jid TEXT,                     -- куда отвечать: чат, из которого клиент писал
+    do_not_contact INTEGER NOT NULL DEFAULT 0,
+    review_note TEXT,                -- спорное объединение — пометка руководителю
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE deals (
+    id INTEGER PRIMARY KEY,
+    client_id INTEGER NOT NULL REFERENCES clients(id),
+    stage TEXT NOT NULL DEFAULT 'new' CHECK (stage IN ('new','work','pay','won','lost')),
+    source TEXT NOT NULL DEFAULT 'whatsapp',
+    is_open INTEGER NOT NULL DEFAULT 1,
+    assigned_to INTEGER REFERENCES users(id),
+    taken_at TEXT,
+    first_in_at INTEGER,             -- unix-время первого сообщения клиента в сделке
+    first_reply_at INTEGER,          -- первого нашего ответа
+    last_at INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE UNIQUE INDEX deals_one_open ON deals(client_id) WHERE is_open = 1;
+  CREATE INDEX idx_deals_assigned ON deals(assigned_to, is_open);
+  CREATE TABLE wa_messages (
+    id INTEGER PRIMARY KEY,
+    wa_id TEXT UNIQUE,               -- id сообщения в WhatsApp: одно сообщение — одна запись
+    client_id INTEGER NOT NULL REFERENCES clients(id),
+    deal_id INTEGER REFERENCES deals(id),
+    direction TEXT NOT NULL CHECK (direction IN ('in','out')),
+    source TEXT NOT NULL CHECK (source IN ('client','crm','phone')),
+    author_id INTEGER REFERENCES users(id),
+    kind TEXT NOT NULL DEFAULT 'text',
+    text TEXT,
+    media_path TEXT, media_mime TEXT, media_size INTEGER, media_seconds INTEGER,
+    media_status TEXT NOT NULL DEFAULT 'none' CHECK (media_status IN ('none','pending','ok','failed','too_big')),
+    status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','failed')),
+    error TEXT,
+    ts INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_wa_client ON wa_messages(client_id, ts);
+  CREATE INDEX idx_wa_media ON wa_messages(media_status);
+  CREATE TABLE tg_links (
+    chat_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    tg_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE tg_codes (
+    hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires INTEGER NOT NULL
+  );
+  CREATE TABLE tg_sent (
+    deal_id INTEGER NOT NULL REFERENCES deals(id),
+    chat_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY (deal_id, chat_id)
+  );
   `
 ];
 

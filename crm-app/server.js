@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { db, tx, migrate, seedDemo, isDemo, DB_PATH } = require('./db');
 const wa = require('./whatsapp');
+const chats = require('./chats');
+const tg = require('./tg');
 
 const PORT = Number(process.env.PORT || 3100);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -67,7 +69,10 @@ const CAN = {
   refundAny: ['manager', 'owner'],
   staff: ['owner'],
   system: ['owner', 'dev'],
-  whatsapp: ['manager', 'owner']
+  whatsapp: ['manager', 'owner'],
+  chats: ['seller', 'manager', 'owner'],
+  chatsAll: ['manager', 'owner'],
+  tgConfig: ['owner']
 };
 const can = (user, action) => !!user && CAN[action].includes(user.role);
 const need = (user, action) => { if (!can(user, action)) fail(403, 'Нет доступа'); };
@@ -339,6 +344,11 @@ function report(user, period) {
     WHERE p.active = 1 AND v.stock <= p.low_stock ORDER BY v.stock, p.name LIMIT 20`).all();
   const st = db.prepare('SELECT COALESCE(SUM(v.stock), 0) AS units, COUNT(DISTINCT p.id) AS models FROM variants v JOIN products p ON p.id = v.product_id WHERE p.active = 1').get();
   out.stock_units = st.units;
+  if (all) {
+    const w = db.prepare(`SELECT AVG(first_reply_at - first_in_at) AS avg, COUNT(first_reply_at) AS answered, COUNT(*) AS total
+      FROM deals WHERE first_in_at >= CAST(strftime('%s', 'now', '-7 days') AS INTEGER)`).get();
+    out.wa_first_reply = { avg_min: w.answered ? Math.round(w.avg / 60) : null, answered: w.answered, total: w.total };
+  }
   out.models = st.models;
   return out;
 }
@@ -398,6 +408,92 @@ function saveUser(user, body, id) {
     if (body.invite) out.invite = makeInvite(uid);
     return out;
   });
+}
+
+// ---------- чаты WhatsApp ----------
+const wrap = (fn) => { try { return fn(); } catch (e) { if (e instanceof HttpError) throw e; fail(e.status || 500, e.message); } };
+function listDeals(user, tab) {
+  const all = can(user, 'chatsAll');
+  const where = { free: 'd.is_open = 1 AND d.assigned_to IS NULL', mine: 'd.is_open = 1 AND d.assigned_to = ?', all: 'd.is_open = 1',
+    closed: all ? 'd.is_open = 0' : 'd.is_open = 0 AND d.assigned_to = ?' }[tab] || 'd.is_open = 1 AND d.assigned_to IS NULL';
+  if (tab === 'all' && !all) fail(403, 'Нет доступа');
+  const args = where.includes('?') ? [user.id] : [];
+  const rows = db.prepare(`SELECT d.id, d.stage, d.is_open, d.assigned_to, u.name AS taker, c.name AS client, c.do_not_contact,
+      ${all ? 'c.review_note' : 'NULL AS review_note'}, d.last_at, d.first_in_at, d.first_reply_at,
+      (SELECT CASE WHEN m.kind = 'text' THEN substr(m.text, 1, 90) ELSE m.kind END FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_text,
+      (SELECT m.direction FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_dir
+    FROM deals d JOIN clients c ON c.id = d.client_id LEFT JOIN users u ON u.id = d.assigned_to
+    WHERE ${where} ORDER BY d.last_at DESC LIMIT 300`).all(...args);
+  const counts = {
+    free: db.prepare('SELECT COUNT(*) AS n FROM deals WHERE is_open = 1 AND assigned_to IS NULL').get().n,
+    mine: db.prepare('SELECT COUNT(*) AS n FROM deals WHERE is_open = 1 AND assigned_to = ?').get(user.id).n
+  };
+  return { tab: tab || 'free', deals: rows, counts, stages: chats.STAGES, all };
+}
+function loadDeal(user, id) {
+  const d = db.prepare('SELECT d.*, u.name AS taker FROM deals d LEFT JOIN users u ON u.id = d.assigned_to WHERE d.id = ?').get(id);
+  if (!d) fail(404, 'Сделка не найдена');
+  if (!chats.canSee(user, d, can(user, 'chatsAll'))) fail(403, 'Эту сделку ведёт другой сотрудник');
+  return d;
+}
+function dealView(user, id) {
+  const all = can(user, 'chatsAll');
+  const d = loadDeal(user, id);
+  const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(d.client_id);
+  const msgs = db.prepare(`SELECT m.id, m.direction, m.source, m.kind, m.text, m.media_status, m.media_mime, m.media_seconds, m.status, m.error, m.ts, u.name AS author
+    FROM wa_messages m LEFT JOIN users u ON u.id = m.author_id WHERE m.client_id = ? ORDER BY m.ts DESC, m.id DESC LIMIT 500`).all(c.id).reverse();
+  const hasIn = msgs.some((x) => x.direction === 'in') || !!db.prepare("SELECT 1 FROM wa_messages WHERE client_id = ? AND direction = 'in'").get(c.id);
+  const write = chats.canWrite(user, d, all);
+  return {
+    deal: { id: d.id, stage: d.stage, is_open: !!d.is_open, assigned_to: d.assigned_to, taker: d.taker, source: d.source, created_at: d.created_at,
+      first_in_at: d.first_in_at, first_reply_at: d.first_reply_at,
+      first_reply_min: d.first_in_at && d.first_reply_at ? Math.max(0, Math.round((d.first_reply_at - d.first_in_at) / 60)) : null },
+    client: { id: c.id, name: c.name, phone: c.phone, lid_only: !c.phone, do_not_contact: !!c.do_not_contact, review_note: all ? c.review_note : null },
+    messages: msgs.map((x) => ({ ...x, media_url: x.media_status === 'ok' ? '/api/media/' + x.id : null })),
+    can: { take: !d.assigned_to && !!d.is_open, write, reply: write && hasIn && !c.do_not_contact, stage: write, all },
+    stages: chats.STAGES, me: user.id
+  };
+}
+function updateDeal(user, id, body) {
+  const all = can(user, 'chatsAll');
+  const d = loadDeal(user, id);
+  if (!chats.canWrite(user, d, all)) fail(403, d.assigned_to ? 'Эту сделку ведёт другой сотрудник' : 'Сначала нажмите «Взял»');
+  return tx(() => {
+    if (body.stage !== undefined) {
+      if (!chats.STAGES[body.stage]) fail(400, 'Неверный этап');
+      const open = ['won', 'lost'].includes(body.stage) ? 0 : 1;
+      if (open && !d.is_open && db.prepare('SELECT 1 FROM deals WHERE client_id = ? AND is_open = 1 AND id != ?').get(d.client_id, d.id)) {
+        fail(409, 'У клиента уже есть открытая сделка');
+      }
+      db.prepare('UPDATE deals SET stage = ?, is_open = ? WHERE id = ?').run(body.stage, open, d.id);
+    }
+    if (body.do_not_contact !== undefined) db.prepare('UPDATE clients SET do_not_contact = ? WHERE id = ?').run(body.do_not_contact ? 1 : 0, d.client_id);
+    if (body.review_done && all) db.prepare('UPDATE clients SET review_note = NULL WHERE id = ?').run(d.client_id);
+    return { ok: true };
+  });
+}
+function serveMedia(req, res, user, msgId) {
+  const msg = db.prepare("SELECT id, client_id, media_path, media_mime, kind FROM wa_messages WHERE id = ? AND media_status = 'ok'").get(msgId);
+  if (!msg) fail(404, 'Файл не найден');
+  const all = can(user, 'chatsAll');
+  const deals = db.prepare('SELECT assigned_to FROM deals WHERE client_id = ?').all(msg.client_id);
+  if (!all && !deals.some((d) => d.assigned_to == null || d.assigned_to === user.id)) fail(403, 'Нет доступа');
+  const file = chats.mediaFile(msg);
+  let st;
+  try { st = fs.statSync(file); } catch { fail(404, 'Файл не найден'); }
+  const headers = { ...SEC_HEADERS, 'Content-Type': msg.media_mime || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600',
+    'Content-Disposition': msg.kind === 'document' ? 'attachment' : 'inline' };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (range && (range[1] || range[2])) {
+    // iPhone (Safari) играет голосовые только с поддержкой частей файла
+    let start = range[1] ? Number(range[1]) : Math.max(0, st.size - Number(range[2]));
+    let end = range[1] && range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1;
+    if (start >= st.size || start > end) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': st.size });
+  return fs.createReadStream(file).pipe(res);
 }
 
 // ---------- HTTP ----------
@@ -560,10 +656,41 @@ async function api(req, res, url) {
       try { await wa.logout(user.name); return send(res, 200, { ok: true }); } catch (e) { waFail(e); }
     }
     if (p === '/whatsapp/key' && method === 'PUT') {
-      try { return send(res, 200, { key: await wa.setKey(body.key, user.name) }); } catch (e) { waFail(e); }
+      try { const k = await wa.setKey(body.key, user.name); hookUp().then((r) => console.log('WhatsApp:', r)); return send(res, 200, { key: k }); } catch (e) { waFail(e); }
     }
     fail(404, 'Не найдено');
   }
+
+  // ---------- чаты WhatsApp: сделки и переписка ----------
+  if (p === '/deals' && method === 'GET') { need(user, 'chats'); return send(res, 200, listDeals(user, url.searchParams.get('tab'))); }
+  if ((m = p.match(/^\/deals\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); return send(res, 200, dealView(user, Number(m[1]))); }
+  if ((m = p.match(/^\/deals\/(\d+)\/take$/)) && method === 'POST') {
+    need(user, 'chats');
+    const r = wrap(() => chats.take(user, Number(m[1])));
+    tg.markTaken(Number(m[1])).catch(() => {});
+    return send(res, 200, r);
+  }
+  if ((m = p.match(/^\/deals\/(\d+)\/reply$/)) && method === 'POST') {
+    need(user, 'chats');
+    try { return send(res, 200, await chats.reply(user, Number(m[1]), body.text, can(user, 'chatsAll'))); }
+    catch (e) { fail(e.status || 500, e.message); }
+  }
+  if ((m = p.match(/^\/deals\/(\d+)$/)) && method === 'PUT') { need(user, 'chats'); return send(res, 200, updateDeal(user, Number(m[1]), body)); }
+  if ((m = p.match(/^\/media\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); return serveMedia(req, res, user, Number(m[1])); }
+
+  // ---------- Telegram-бот уведомлений ----------
+  if (p === '/tg' && method === 'GET') {
+    need(user, 'chats');
+    return send(res, 200, { ...tg.info(), canConfigure: can(user, 'tgConfig'), links: tg.myLinks(user.id).map((l) => ({ tg_name: l.tg_name, created_at: l.created_at })) });
+  }
+  if (p === '/tg/token' && method === 'PUT') { need(user, 'tgConfig'); try { return send(res, 200, await tg.configure(body.token, user.name)); } catch (e) { fail(e.status || 500, e.message); } }
+  if (p === '/tg/connect' && method === 'POST') {
+    need(user, 'chats');
+    const link = tg.connectLink(user.id);
+    if (!link) fail(400, 'Бот уведомлений ещё не подключён. Его подключает владелец в разделе «WhatsApp».');
+    return send(res, 200, { url: link });
+  }
+  if (p === '/tg/me' && method === 'DELETE') { need(user, 'chats'); tg.unlinkUser(user.id); return send(res, 200, { ok: true }); }
 
   if (p === '/system' && method === 'GET') {
     need(user, 'system');
@@ -580,6 +707,7 @@ async function api(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
+    if (url.pathname.startsWith('/api/wa-hook/')) return await chats.handleHook(req, res, url.pathname);
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
     return serveStatic(req, res, url.pathname);
@@ -596,4 +724,18 @@ setInterval(() => {
   db.prepare("DELETE FROM invites WHERE expires_at < datetime('now', '-7 days')").run();
 }, 3600e3).unref();
 
-server.listen(PORT, HOST, () => console.log(`CRM «Кит» ${VERSION} слушает ${HOST}:${PORT}; WhatsApp: ключ ${wa.keyState().keyOk ? 'задан' : 'не задан'}`));
+chats.setNotifier({ deal: (id) => tg.notifyDeal(id).catch((e) => console.error('tg:', e.message)), summary: (n) => tg.notifySummary(n).catch(() => {}) });
+async function hookUp() {
+  const secret = process.env.CRM_WA_HOOK_SECRET || '';
+  if (!wa.keyState().keyOk) return 'ключ Evolution не задан';
+  if (secret.length < 32) return 'нет CRM_WA_HOOK_SECRET';
+  try { return (await wa.ensureWebhook(`${PUBLIC_URL}/api/wa-hook/${secret}`, secret)) ? 'вебхук настроен' : 'вебхук уже настроен'; }
+  catch (e) { return 'вебхук не настроен: ' + e.message; }
+}
+server.listen(PORT, HOST, async () => {
+  console.log(`CRM «Кит» ${VERSION} слушает ${HOST}:${PORT}; WhatsApp: ключ ${wa.keyState().keyOk ? 'задан' : 'не задан'}`);
+  if (process.env.CRM_NO_BACKGROUND === '1') return;
+  console.log('WhatsApp:', await hookUp());
+  chats.start();
+  tg.start().then((i) => console.log('Telegram-бот уведомлений:', i.status, i.username ? '@' + i.username : '', i.lastError || ''));
+});

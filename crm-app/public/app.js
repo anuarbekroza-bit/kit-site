@@ -68,7 +68,7 @@ const NAV = [
   ['prodazhi', 'Продажи', null],
   ['otchety', 'Отчёты', null],
   ['klienty', 'Клиенты', null, true],
-  ['chaty', 'Чаты и заявки', null, true],
+  ['chaty', 'Чаты и заявки', 'chats'],
   ['1c', 'Обмен с 1С', 'reportsAll', true],
   ['whatsapp', 'WhatsApp', 'whatsapp'],
   ['sotrudniki', 'Сотрудники и доступ', 'staff'],
@@ -153,6 +153,7 @@ let lastRoute = '';
 async function render() {
   closeModal();
   waStop();
+  chatStop();
   if (location.hash !== lastRoute) { lastRoute = location.hash; window.scrollTo(0, 0); }
   acts = commonActs();
   inputs = {};
@@ -167,8 +168,8 @@ async function render() {
     const item = NAV.find(([r]) => r === route);
     if (!item || !allowed(item[2])) return go(defaultRoute());
     const pages = { kassa: pageKassa, sklad: pageSklad, prihod: pagePrihod, prodazhi: pageProdazhi, otchety: pageOtchety,
-      klienty: pageSoon, chaty: pageSoon, '1c': pageSoon, whatsapp: pageWhatsapp, sotrudniki: pageStaff, sistema: pageSystem };
-    await pages[route](route);
+      klienty: pageSoon, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, sotrudniki: pageStaff, sistema: pageSystem };
+    await pages[route](route, rest);
   } catch (e) {
     if (state.me) oops(e);
   }
@@ -619,6 +620,7 @@ async function pageOtchety(route) {
         <div class="kpi"><span class="l">Чеков</span><span class="v">${r.checks}</span><span class="n">возвратов: ${r.refunds}</span></div>
         <div class="kpi"><span class="l">Средний чек</span><span class="v">${money(r.avg)}</span><span class="n">продано вещей: ${r.items_sold}</span></div>
         ${all ? `<div class="kpi"><span class="l">Валовая прибыль</span><span class="v">${money(r.profit)}</span><span class="n">выручка минус закупка</span></div>` : ''}
+        ${r.wa_first_reply ? `<div class="kpi"><span class="l">Первый ответ в WhatsApp · 7 дней</span><span class="v">${r.wa_first_reply.avg_min == null ? '—' : r.wa_first_reply.avg_min + ' мин'}</span><span class="n ${r.wa_first_reply.total > r.wa_first_reply.answered ? 'bad' : ''}">в среднем · ответили ${r.wa_first_reply.answered} из ${r.wa_first_reply.total}</span></div>` : ''}
         <div class="kpi"><span class="l">На складе</span><span class="v">${num(r.stock_units)} шт</span><span class="n ${r.low.length ? 'bad' : ''}">${r.low.length ? `заканчивается: ${r.low.length}` : `${r.models} моделей`}</span></div>
       </div>
       <div class="row">
@@ -739,6 +741,170 @@ async function pageSystem(route) {
   });
 }
 
+// ---------- чаты и заявки (WhatsApp) ----------
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.id === 'wa-text' && acts.send) { e.preventDefault(); acts.send(document.querySelector('[data-act="send"]')); }
+});
+let chatTimers = [];
+function chatStop() { chatTimers.forEach((t) => clearInterval(t)); chatTimers = []; }
+const chatEvery = (fn, ms) => chatTimers.push(setInterval(() => { if (!location.hash.startsWith('#/chaty')) return chatStop(); fn(); }, ms));
+const STAGE_TAG = { new: 'few', work: '', pay: 'role-manager', won: 'role-owner', lost: 'zero' };
+function fmtTs(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000 + 5 * 3600e3);
+  const today = todayIso() === d.toISOString().slice(0, 10);
+  return (today ? '' : d.toISOString().slice(8, 10) + '.' + d.toISOString().slice(5, 7) + ' ') + d.toISOString().slice(11, 16);
+}
+const KIND = { image: '📷 Фото', audio: '🎤 Голосовое', video: '🎬 Видео', document: '📎 Файл', sticker: 'Стикер', other: 'Сообщение' };
+
+async function tgBlock() {
+  try {
+    const t = await api('GET', '/tg');
+    const linked = t.links.length > 0;
+    const st = t.status !== 'ok'
+      ? `<span class="mut">Бот уведомлений ещё не подключён${t.canConfigure ? ' — подключите его в разделе «WhatsApp»' : ' — его подключает владелец'}.</span>`
+      : linked ? `<span class="pill ok">🔔 Уведомления приходят в Telegram${t.links[0].tg_name ? ' · ' + esc(t.links[0].tg_name) : ''}</span>
+          <button type="button" class="btn small" data-act="tgOff">Отключить</button>`
+        : `<span class="mut">Новые клиенты будут приходить в Telegram с кнопкой «Взял».</span>
+          <button type="button" class="btn small primary" data-act="tgOn">Подключить мой Telegram</button>`;
+    return `<div class="card toolbar" style="padding:14px 20px">${st}<span id="tg-link"></span></div>`;
+  } catch { return ''; }
+}
+
+async function pageChaty(route, rest) {
+  chatStop();
+  if (rest && rest[0]) return pageDeal(route, Number(rest[0]));
+  if (!state.chatTab) state.chatTab = 'free';
+  const [d, tgHtml] = await Promise.all([api('GET', '/deals?tab=' + state.chatTab), tgBlock()]);
+  const tabs = [['free', `Ничьи · ${d.counts.free}`], ['mine', `Мои · ${d.counts.mine}`]].concat(d.all ? [['all', 'Все открытые']] : [], [['closed', 'Закрытые']]);
+  const rows = d.deals.map((x) => `<tr style="cursor:pointer" data-act="open" data-id="${x.id}">
+      <td><div class="b">${esc(x.client || 'Без имени')}${x.review_note ? ' <span class="tag few" title="Проверьте: возможно, это тот же клиент">⚠️ проверить</span>' : ''}${x.do_not_contact ? ' <span class="tag zero">не писать</span>' : ''}</div>
+        <div class="mut">№${x.id} · WhatsApp</div></td>
+      <td style="max-width:420px"><span class="mut" style="font-size:13px">${x.last_dir === 'out' ? 'Вы: ' : ''}</span>${esc(KIND[x.last_text] || x.last_text || '')}</td>
+      <td><span class="tag ${STAGE_TAG[x.stage]}">${esc(d.stages[x.stage])}</span></td>
+      <td>${x.taker ? esc(x.taker) : '<span class="tag few">ничья</span>'}</td>
+      <td class="r mut" style="font-size:13px">${fmtTs(x.last_at)}</td></tr>`).join('');
+  shell(route, {
+    title: 'Чаты и заявки',
+    sub: 'Клиенты из WhatsApp. Новая сделка появляется сама, как только клиент напишет.',
+    tools: `<div class="seg" role="group" aria-label="Список">${tabs.map(([k, v]) => `<button type="button" class="${state.chatTab === k ? 'on' : ''}" aria-pressed="${state.chatTab === k}" data-act="tab" data-t="${k}">${v}</button>`).join('')}</div>`,
+    body: `${tgHtml}
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Клиент</th><th>Последнее сообщение</th><th>Этап</th><th>Ведёт</th><th class="r">Когда</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="empty">${state.chatTab === 'free' ? 'Новых клиентов нет — все разобраны 👍' : 'Здесь пока пусто'}</td></tr>`}</tbody></table></div>`
+  });
+  Object.assign(acts, {
+    tab: (el) => { state.chatTab = el.dataset.t; render(); },
+    open: (el) => go('chaty/' + el.dataset.id),
+    tgOn: async () => {
+      try {
+        const r = await api('POST', '/tg/connect', {});
+        document.getElementById('tg-link').innerHTML = `<a class="btn small primary" href="${esc(r.url)}" target="_blank" rel="noopener">Открыть бота в Telegram ↗</a>
+          <span class="mut">Нажмите в боте «Запустить». Ссылка личная, действует 30 минут.</span>`;
+      } catch (e) { oops(e); }
+    },
+    tgOff: async () => { try { await api('DELETE', '/tg/me'); toast('Telegram отключён'); render(); } catch (e) { oops(e); } }
+  });
+  chatEvery(async () => {
+    if (document.querySelector('.modal-bg')) return;
+    try { const n = await api('GET', '/deals?tab=' + state.chatTab); if (n.deals.length !== d.deals.length || (n.deals[0] && d.deals[0] && n.deals[0].last_at !== d.deals[0].last_at)) render(); } catch { /* позже */ }
+  }, 15000);
+}
+
+function msgHtml(x) {
+  const who = x.direction === 'in' ? 'Клиент' : x.source === 'crm' ? 'CRM' + (x.author ? ' · ' + esc(x.author) : '') : 'С телефона проекта';
+  const wait = { pending: '⏳ Файл загружается…', too_big: 'Файл больше 16 МБ — откройте его в телефоне', failed: 'Не удалось получить файл — откройте его в телефоне' }[x.media_status];
+  let media = '';
+  if (x.kind !== 'text' && x.kind !== 'other') {
+    if (!x.media_url) media = `<div class="mut">${KIND[x.kind] || ''}${wait ? ' · ' + wait : ''}</div>`;
+    else if (x.kind === 'image' || x.kind === 'sticker') media = `<a href="${x.media_url}" target="_blank" rel="noopener"><img src="${x.media_url}" alt="${KIND[x.kind]}" loading="lazy" style="max-width:${x.kind === 'sticker' ? 120 : 260}px;max-height:320px;border-radius:10px;display:block"></a>`;
+    else if (x.kind === 'audio') media = `<audio controls preload="none" src="${x.media_url}" style="max-width:260px"></audio>${x.media_seconds ? `<div class="mut">${x.media_seconds} с</div>` : ''}`;
+    else if (x.kind === 'video') media = `<video controls preload="none" playsinline src="${x.media_url}" style="max-width:260px;border-radius:10px"></video>`;
+    else media = `<a href="${x.media_url}" class="btn small">📎 Скачать файл</a>`;
+  }
+  const text = x.text ? `<div class="msg-text">${esc(x.text)}</div>` : '';
+  const err = x.status === 'failed' ? `<div style="color:#B3261E;font-weight:600;font-size:13px">❌ Не отправлено${x.error ? ': ' + esc(x.error) : ''}</div>` : '';
+  return `<div class="msg ${x.direction}${x.status === 'failed' ? ' failed' : ''}"><div class="msg-who">${who} · ${fmtTs(x.ts)}</div>${media}${text}${err}</div>`;
+}
+
+async function pageDeal(route, id) {
+  let v;
+  try { v = await api('GET', '/deals/' + id); } catch (e) { oops(e); return go('chaty'); }
+  const sideHtml = () => {
+    const d = v.deal, c = v.client;
+    const fr = d.first_reply_min != null ? `через <b>${d.first_reply_min} мин</b>`
+      : d.first_in_at ? `<span style="color:#B3261E">ещё не ответили (ждёт ${Math.max(0, Math.round((Date.now() / 1000 - d.first_in_at) / 60))} мин)</span>` : '—';
+    return `<h2>Сделка №${d.id}</h2>
+      ${c.review_note ? `<p class="note">⚠️ ${esc(c.review_note)}<br><button type="button" class="btn small" style="margin-top:8px" data-act="reviewed">Проверено</button></p>` : ''}
+      <div class="kv"><span class="mut">Телефон</span><span>${c.phone ? esc(c.phone) : '<span class="mut">скрыт — клиент пишет через WhatsApp-ID</span>'}</span></div>
+      <div class="kv"><span class="mut">Источник</span><span>WhatsApp</span></div>
+      <div class="kv"><span class="mut">Первый ответ</span><span>${fr}</span></div>
+      <div class="kv"><span class="mut">Ведёт</span><span>${d.taker ? esc(d.taker) : '<span class="tag few">ничья</span>'}</span></div>
+      ${v.can.take ? '<button type="button" class="btn go" data-act="take">✋ Взял</button>' : ''}
+      <div class="field"><label for="d-stage">Этап</label><select id="d-stage" class="input" data-ch="stage" ${v.can.stage ? '' : 'disabled'}>
+        ${Object.entries(v.stages).map(([k, n]) => `<option value="${k}" ${d.stage === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+      ${v.can.write ? `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-ch="dnc" ${c.do_not_contact ? 'checked' : ''}> Не писать этому клиенту</label>`
+        : c.do_not_contact ? '<span class="tag zero">Не писать этому клиенту</span>' : ''}`;
+  };
+  const replyHtml = () => {
+    if (v.can.reply) return `<div class="field"><label for="wa-text">Ответ клиенту (уйдёт с номера проекта)</label>
+        <textarea id="wa-text" class="input" rows="3" maxlength="4000" placeholder="Напишите ответ… Ctrl+Enter — отправить"></textarea></div>
+        <div class="toolbar"><button type="button" class="btn primary" data-act="send">Отправить</button><span class="mut" id="send-state"></span></div>`;
+    if (v.client.do_not_contact) return '<p class="note">Клиент отмечен «Не писать этому клиенту» — отправка выключена.</p>';
+    if (v.can.take) return '<p class="note">Чтобы ответить, нажмите «Взял».</p>';
+    if (!v.can.write) return '<p class="note">Эту сделку ведёт другой сотрудник.</p>';
+    return '<p class="note">Клиент ещё не писал нам — отвечать можно только в чат, где клиент написал сам.</p>';
+  };
+  let lastSig = '';
+  const drawMsgs = () => {
+    const box = document.getElementById('msgs');
+    if (!box) return;
+    const sig = v.messages.map((x) => x.id + x.media_status + x.status).join(',');
+    if (sig === lastSig) return;
+    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    box.innerHTML = v.messages.map(msgHtml).join('') || '<p class="empty">Сообщений пока нет</p>';
+    if (!lastSig || nearBottom) box.scrollTop = box.scrollHeight;
+    lastSig = sig;
+  };
+  shell(route, {
+    title: esc(v.client.name || 'Клиент без имени'),
+    sub: `WhatsApp · ${esc(v.stages[v.deal.stage])}${v.deal.taker ? ' · ведёт ' + esc(v.deal.taker) : ''}`,
+    tools: '<a class="btn" href="#/chaty">← Все чаты</a>',
+    body: `<div class="row">
+      <section class="card grow" style="display:flex;flex-direction:column;gap:12px">
+        <div id="msgs" class="msgs" aria-live="polite"></div>
+        <div id="reply">${replyHtml()}</div>
+      </section>
+      <aside class="side card" id="side" style="display:flex;flex-direction:column;gap:12px">${sideHtml()}</aside></div>`
+  });
+  drawMsgs();
+  const refresh = async (full) => {
+    try {
+      const n = await api('GET', '/deals/' + id);
+      const canChanged = JSON.stringify(n.can) !== JSON.stringify(v.can) || n.client.do_not_contact !== v.client.do_not_contact;
+      v = n; drawMsgs();
+      document.getElementById('side').innerHTML = sideHtml();
+      if (full || canChanged) document.getElementById('reply').innerHTML = replyHtml();
+    } catch { /* следующая попытка */ }
+  };
+  Object.assign(acts, {
+    take: async (el) => { el.disabled = true; try { await api('POST', `/deals/${id}/take`, {}); toast('Сделка ваша ✅'); render(); } catch (e) { oops(e); render(); } },
+    send: async (el) => {
+      const t = val('#wa-text').trim();
+      if (!t) return toast('Напишите ответ', true);
+      el.disabled = true; document.getElementById('send-state').textContent = 'Отправляю…';
+      try { await api('POST', `/deals/${id}/reply`, { text: t }); document.getElementById('wa-text').value = ''; document.getElementById('send-state').textContent = 'Отправлено ✓'; }
+      catch (e) { document.getElementById('send-state').textContent = ''; oops(e); }
+      el.disabled = false; await refresh(false);
+    },
+    reviewed: async () => { try { await api('PUT', '/deals/' + id, { review_done: true }); await refresh(false); } catch (e) { oops(e); } }
+  });
+  inputs = {
+    stage: async (el) => { try { await api('PUT', '/deals/' + id, { stage: el.value }); toast('Этап: ' + v.stages[el.value]); render(); } catch (e) { oops(e); render(); } },
+    dnc: async (el) => { try { await api('PUT', '/deals/' + id, { do_not_contact: el.checked }); toast(el.checked ? 'Клиенту больше не пишем' : 'Писать снова можно'); await refresh(true); } catch (e) { oops(e); } }
+  };
+  chatEvery(() => refresh(false), 5000);
+}
+
 // ---------- WhatsApp (Evolution API; руководитель и владелец) ----------
 let waTimers = [];
 function waStop() { waTimers.forEach((t) => { clearInterval(t); clearTimeout(t); }); waTimers = []; }
@@ -747,7 +913,7 @@ const isPhone = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgen
 const fmtCode = (c) => { c = String(c || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase(); return c.length === 8 ? c.slice(0, 4) + '-' + c.slice(4) : c; };
 
 async function pageWhatsapp(route) {
-  const d = await api('GET', '/whatsapp');
+  const [d, t] = await Promise.all([api('GET', '/whatsapp'), api('GET', '/tg').catch(() => null)]);
   const k = d.key || {};
   const st = {
     open: `<span class="pill ok" style="font-size:16px;font-weight:700">🟢 Подключён${d.number ? ' · ' + esc(d.number) : ''}${d.name ? ' · ' + esc(d.name) : ''}</span>`,
@@ -779,6 +945,14 @@ async function pageWhatsapp(route) {
           <div><button type="button" class="btn" data-act="waKey">Сохранить ключ</button></div>
         </div>
       </details>
+      ${t && t.canConfigure ? `<section class="card" style="display:flex;flex-direction:column;gap:12px">
+        <h2 style="margin:0">🤖 Telegram-бот для уведомлений о новых клиентах</h2>
+        <div>${t.status === 'ok' ? `<span class="pill ok">Работает: @${esc(t.username)}</span>` : t.status === 'error' ? `<span class="pill warn">⚠️ ${esc(t.lastError)}</span>` : '<span class="pill">Не подключён</span>'}</div>
+        <p class="mut" style="margin:0;font-size:14px">Отдельный бот для CRM: создайте его в @BotFather (команда /newbot) и вставьте сюда токен. Бот сайта и бот сервера сюда не подходят. Потом каждый сотрудник нажимает «Подключить мой Telegram» в разделе «Чаты и заявки».</p>
+        <div class="field"><label for="tg-token">Токен бота</label><input id="tg-token" type="password" class="input" autocomplete="off" placeholder="${t.hasToken ? 'Токен сохранён. Вставьте новый, чтобы заменить' : '1234567890:AAH…'}"></div>
+        <div class="toolbar"><button type="button" class="btn primary" data-act="tgSave">Сохранить и запустить</button>
+          ${t.hasToken ? '<button type="button" class="btn danger" data-act="tgDrop">Отключить бота</button>' : ''}</div>
+      </section>` : ''}
       <p class="mut" style="margin:0">⚙️ Работает на Evolution API${d.version ? ' ' + esc(d.version) : ''} — на вашем сервере, из интернета закрыт.</p>`
   });
   const box = () => document.getElementById('wa-box');
@@ -853,6 +1027,15 @@ async function pageWhatsapp(route) {
     waOffGo: async (el) => {
       el.disabled = true;
       try { await api('POST', '/whatsapp/logout', {}); closeModal(); toast('Номер отвязан'); render(); } catch (e) { el.disabled = false; oops(e); }
+    },
+    tgSave: async () => {
+      const token = val('#tg-token').trim();
+      if (!token) return toast('Вставьте токен бота', true);
+      try { const r = await api('PUT', '/tg/token', { token }); toast(r.status === 'ok' ? 'Бот @' + r.username + ' работает' : (r.lastError || 'Сохранено')); render(); } catch (e) { oops(e); }
+    },
+    tgDrop: async () => {
+      if (!confirm('Отключить бота уведомлений? Новые клиенты перестанут приходить в Telegram (в CRM они появляться будут).')) return;
+      try { await api('PUT', '/tg/token', { token: '' }); toast('Бот отключён'); render(); } catch (e) { oops(e); }
     },
     waKey: async () => {
       const key = val('#wa-key').trim();

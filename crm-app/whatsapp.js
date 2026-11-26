@@ -158,4 +158,39 @@ async function setKey(key, by) {
   return keyState();
 }
 
-module.exports = { status, connect, logout, setKey, keyState, INSTANCE, _test: { encrypt, decrypt, normNumber } };
+// ---------- для чатов CRM ----------
+// отправить текст в чат (jid берётся только из базы — из чата, где клиент писал сам)
+async function sendText(jid, text) {
+  const r = await evo('POST', '/message/sendText/' + INSTANCE, { number: jid, text });
+  const id = r && r.key && r.key.id;
+  if (!id) throw err('WhatsApp не подтвердил отправку', 502);
+  return { id, ts: Number(r.messageTimestamp) || Math.floor(Date.now() / 1000) };
+}
+// фото/голосовое/файл — уже расшифрованные, base64
+async function mediaBase64(waId) {
+  const r = await evo('POST', '/chat/getBase64FromMediaMessage/' + INSTANCE, { message: { key: { id: waId } }, convertToMp4: false });
+  if (!r || !r.base64) throw err('Evolution не отдал файл', 502);
+  return { base64: r.base64, mimetype: r.mimetype || '' };
+}
+// сообщения за промежуток (для догрузки пропущенного), по страницам
+async function messagesBetween(fromSec, toSec, page) {
+  const r = await evo('POST', '/chat/findMessages/' + INSTANCE, {
+    where: { messageTimestamp: { gte: new Date(fromSec * 1000).toISOString(), lte: new Date(toSec * 1000).toISOString() } },
+    page, offset: 100,
+  });
+  const m = (r && r.messages) || {};
+  return { records: Array.isArray(m.records) ? m.records : [], pages: Number(m.pages) || 1 };
+}
+// вебхук номера → CRM (секретный адрес + секретный заголовок)
+async function ensureWebhook(url, secret) {
+  const want = { enabled: true, url, headers: { 'x-crm-hook': secret }, byEvents: false, base64: false, events: ['MESSAGES_UPSERT', 'SEND_MESSAGE'] };
+  const cur = await evo('GET', '/webhook/find/' + INSTANCE).catch(() => null);
+  const same = cur && cur.enabled && cur.url === url && cur.headers && cur.headers['x-crm-hook'] === secret &&
+    !cur.webhookBase64 && Array.isArray(cur.events) && want.events.every((e) => cur.events.includes(e)) && cur.events.length === want.events.length;
+  if (same) return false;
+  await evo('POST', '/webhook/set/' + INSTANCE, { webhook: want });
+  return true;
+}
+
+module.exports = { status, connect, logout, setKey, keyState, INSTANCE, encrypt, decrypt, sendText, mediaBase64, messagesBetween, ensureWebhook,
+  _test: { encrypt, decrypt, normNumber } };

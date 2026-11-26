@@ -36,6 +36,10 @@ if ! grep -q '^CRM_SECRET_KEY=' "$ENV_FILE"; then
 else
   echo "   Уже есть"
 fi
+if ! grep -q '^CRM_WA_HOOK_SECRET=' "$ENV_FILE"; then
+  echo "CRM_WA_HOOK_SECRET=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")" >> "$ENV_FILE"
+  echo "   Создан секрет для приёма сообщений WhatsApp"
+fi
 if ! grep -q "^EnvironmentFile=-$ENV_FILE" "$UNIT"; then
   sed -i "/^ExecStart=/i EnvironmentFile=-$ENV_FILE" "$UNIT"
   echo "   Служба crm-app теперь читает $ENV_FILE"
