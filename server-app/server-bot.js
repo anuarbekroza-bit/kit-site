@@ -353,6 +353,18 @@ async function broadcast(text, flag = 'alerts') {
   return n;
 }
 
+// сообщение только владельцам (например, WhatsApp отключился) — независимо от настройки тревог
+async function notifyOwners(text) {
+  if (status !== 'ok') return 0;
+  let n = 0;
+  for (const l of store.srv.links()) {
+    if (!isOwner(l)) continue;
+    try { await say(l.chat_id, text, MENU); n++; }
+    catch (e) { if (e.tg && e.tg.error_code === 403) store.srv.unlink(l.chat_id); }
+  }
+  return n;
+}
+
 // сайт/админка считаются упавшими только после 2 проверок подряд (чтобы не тревожить из-за секундного сбоя)
 const NEEDS_TWO = new Set(['site', 'admin', 'cpu']);
 
@@ -412,4 +424,4 @@ function startMonitor() {
 }
 function stopMonitor() { if (monitorTimer) clearInterval(monitorTimer); monitorTimer = null; }
 
-module.exports = { start, stop, configure, info, connectLink, checkNow, _test: { active, runCommand, voiceAlarm } };
+module.exports = { start, stop, configure, info, connectLink, checkNow, notifyOwners, _test: { active, runCommand, voiceAlarm } };

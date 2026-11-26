@@ -5,6 +5,7 @@
 //   node cli.js setup-link           — одноразовая ссылка (24 ч), чтобы задать логин и пароль владельца в браузере
 //   node cli.js render > index.html  — вывести HTML сайта
 //   node cli.js backup               — копия базы в папку backups
+//   node cli.js wa-key [--if-empty]  — сохранить ключ Evolution API (читается из stdin, хранится зашифрованным)
 const fs = require('fs');
 const path = require('path');
 const store = require('./db');
@@ -36,6 +37,12 @@ if (cmd === 'init') {
   process.stdout.write(require('./site').render(store.getAll(), { baseUrl: process.env.SITE_URL || 'https://kit.r-agent.kz' }));
 } else if (cmd === 'backup') {
   console.log(store.backup());
+} else if (cmd === 'wa-key') {
+  const wa = require('./whatsapp');
+  if (process.argv.includes('--if-empty') && wa.keyState().hasKey) { console.log('Ключ Evolution API уже задан — не трогаю'); process.exit(0); }
+  const key = fs.readFileSync(0, 'utf8').trim();
+  wa.setKey(key, 'сервер').then(k => { console.log('Ключ Evolution API: ' + (k.keyOk ? 'сохранён (зашифрован)' : 'не сохранён')); process.exit(k.keyOk ? 0 : 1); })
+    .catch(e => { console.error('Ключ не сохранён: ' + e.message); process.exit(1); });
 } else {
-  console.log('Команды: init | owner | setup-link | has-owner | render | backup');
+  console.log('Команды: init | owner | setup-link | has-owner | render | backup | wa-key');
 }

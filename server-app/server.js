@@ -16,6 +16,7 @@ const voice = require('./voice');
 const tts = require('./tts');
 const srvBot = require('./server-bot');
 const mon = require('./monitor');
+const wa = require('./whatsapp');
 
 const PORT = Number(process.env.PORT || 3000);
 const SITE_URL = process.env.SITE_URL || 'https://kit.r-agent.kz';
@@ -395,6 +396,31 @@ async function admin(req, res, url) {
     return json(res, 404, { error: 'Не найдено' });
   }
 
+  // ---------- WhatsApp через Evolution API (только владелец) ----------
+  if (p.startsWith('/admin/api/whatsapp')) {
+    if (!role.users) return json(res, 403, { error: 'Раздел «WhatsApp» доступен только владельцу' });
+    if (p === '/admin/api/whatsapp' && req.method === 'GET') {
+      try { return json(res, 200, await wa.status()); }
+      catch (e) { return json(res, 200, { state: 'error', error: e.message, engine: 'Evolution API', key: wa.keyState() }); }
+    }
+    if (p === '/admin/api/whatsapp/connect' && req.method === 'POST') {
+      const b = await readJson(req, 4 * 1024);
+      const r = await wa.connect({ number: b.number, refresh: !!b.refresh });
+      if (!b.refresh) store.log.add(sess.login, 'начал подключение WhatsApp (' + (b.number ? 'код привязки' : 'QR') + ')');
+      return json(res, 200, r);
+    }
+    if (p === '/admin/api/whatsapp/logout' && req.method === 'POST') {
+      await wa.logout(sess.name || sess.login);
+      return json(res, 200, { ok: true });
+    }
+    if (p === '/admin/api/whatsapp/key' && req.method === 'PUT') {
+      const b = await readJson(req, 4 * 1024);
+      const k = await wa.setKey(b.key, sess.login);
+      return json(res, 200, { key: k });
+    }
+    return json(res, 404, { error: 'Не найдено' });
+  }
+
   if (p === '/admin/api/log' && req.method === 'GET') {
     if (!role.log) return json(res, 403, { error: 'Нет доступа' });
     return json(res, 200, { data: store.log.list(300) });
@@ -473,6 +499,9 @@ if (require.main === module) {
   bot.setOnChange(() => { siteCache = null; });
   bot.start().then(i => console.log('Telegram-бот:', i.status, i.username ? '@' + i.username : '', i.lastError || ''));
   srvBot.start().then(i => console.log('Бот сервера:', i.status, i.username ? '@' + i.username : '', i.lastError || ''));
+  wa.setNotifier(text => srvBot.notifyOwners(text));
+  wa.start();
+  console.log('WhatsApp (Evolution API): ключ ' + (wa.keyState().keyOk ? 'задан' : 'не задан'));
   server.listen(PORT, '127.0.0.1', () => console.log(`Кит: сайт и админка на http://127.0.0.1:${PORT} (админка: ${ADMIN_URL})`));
 }
 

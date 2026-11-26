@@ -68,6 +68,22 @@ for f in /etc/systemd/system/kit-app.service "$APP.old/.env" "$APP.old/server-ap
 done
 if grep -qE '^(OPENAI_API_KEY|KIT_OPENAI_KEY|GEMINI_API_KEY)=.+' "$ENV_FILE"; then echo "   Ключ ИИ для голосовых: найден ($ENV_FILE)"
 else echo "   Ключ ИИ для голосовых: не найден на сервере (можно вставить в админке → «Telegram-бот»)"; fi
+# мастер-ключ для шифрования секретов в базе (ключ Evolution API). Создаётся один раз и больше не меняется:
+# без него зашифрованные значения не прочитать.
+if ! grep -q '^KIT_SECRET_KEY=' "$ENV_FILE"; then
+  echo "KIT_SECRET_KEY=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")" >> "$ENV_FILE"
+  echo "   Мастер-ключ для шифрования секретов создан ($ENV_FILE)"
+fi
+# WhatsApp: если на сервере стоит Evolution API (/opt/evolution) — передаём его ключ приложению (в базу — зашифрованным)
+EVO_ENV=/opt/evolution/.env
+if [ -f "$EVO_ENV" ]; then
+  export KIT_SECRET_KEY KIT_DATA="$DATA"
+  KIT_SECRET_KEY=$(grep -m1 '^KIT_SECRET_KEY=' "$ENV_FILE" | cut -d= -f2-)
+  { grep -m1 '^AUTHENTICATION_API_KEY=' "$EVO_ENV" | cut -d= -f2- \
+    | runuser -u kit -w KIT_SECRET_KEY,KIT_DATA -- node --disable-warning=ExperimentalWarning "$APP/cli.js" wa-key --if-empty \
+    | sed 's/^/   WhatsApp: /'; } || echo "   WhatsApp: ключ Evolution API не передан (Evolution не отвечает?) — можно вставить в админке"
+  unset KIT_SECRET_KEY
+fi
 
 cat > /etc/systemd/system/kit-app.service <<EOF
 [Unit]

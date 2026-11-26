@@ -174,6 +174,7 @@ function renderSide(){
   side.appendChild(h('button', {'class':'nav-item' + (state.view === 'orders' ? ' on' : ''), onclick: function(){ go('orders'); }}, ['📨 Заявки с сайта']));
   side.appendChild(h('button', {'class':'nav-item' + (state.view === 'bot' ? ' on' : ''), onclick: function(){ go('bot'); }}, ['🤖 Telegram-бот']));
   if (U.log) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'server' ? ' on' : ''), onclick: function(){ go('server'); }}, ['🖥 Сервер']));
+  if (U.users) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'whatsapp' ? ' on' : ''), onclick: function(){ go('whatsapp'); }}, ['💬 WhatsApp']));
   if (U.users) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'users' ? ' on' : ''), onclick: function(){ go('users'); }}, ['👥 Сотрудники и доступ']));
   if (U.log) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'log' ? ' on' : ''), onclick: function(){ go('log'); }}, ['📜 Журнал действий']));
   side.appendChild(h('button', {'class':'nav-item' + (state.view === 'me' ? ' on' : ''), onclick: function(){ go('me'); }}, ['🔑 Мой пароль']));
@@ -192,6 +193,7 @@ function go(view){
   if (view === 'orders') return openOrders();
   if (view === 'bot') return openBot();
   if (view === 'server') return openServer();
+  if (view === 'whatsapp') return openWhatsApp();
   if (view === 'users') return openUsers();
   if (view === 'log') return openLog();
   if (view === 'me') return openMe();
@@ -709,6 +711,132 @@ function openServer(){
   load();
 }
 
+// ---------- WhatsApp (Evolution API, только владелец) ----------
+var waTimers = [];
+function waStop(){ waTimers.forEach(function(t){ clearInterval(t); clearTimeout(t); }); waTimers = []; }
+function waEvery(fn, ms){ var t = setInterval(function(){ if (state.view !== 'whatsapp') return waStop(); fn(); }, ms); waTimers.push(t); return t; }
+function isPhone(){ return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || (window.matchMedia && window.matchMedia('(max-width: 700px)').matches); }
+function fmtCode(c){ c = String(c || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase(); return c.length === 8 ? c.slice(0, 4) + '-' + c.slice(4) : c; }
+function openWhatsApp(){
+  waStop();
+  var view = $('#view'); view.innerHTML = '';
+  view.appendChild(h('h1', {text:'💬 WhatsApp'}));
+  view.appendChild(h('p', {'class':'sub', text:'Номер WhatsApp проекта подключается к вашему серверу. В телефоне, в «Связанных устройствах», сервер виден как «Кит».'}));
+  var box = h('div', {text:'Проверяю подключение…'}); view.appendChild(box);
+  var foot = h('div', {'class':'hint', style:'margin-top:4px;font-size:14px'}); view.appendChild(foot);
+
+  function load(){
+    api('GET', '/whatsapp').then(draw).catch(function(e){ box.textContent = e.message; });
+  }
+  function stateLine(d){
+    if (d.state === 'open') return h('div', {style:'font-size:18px;font-weight:700;color:var(--accent)'}, ['🟢 Подключён' + (d.number ? ' · ' + d.number : '') + (d.name ? ' · ' + d.name : '')]);
+    if (d.state === 'connecting') return h('div', {style:'font-size:18px;font-weight:700;color:#B98900', text:'🟡 Ждёт подключения (QR или код)'});
+    if (d.state === 'nokey') return h('div', {style:'font-size:18px;font-weight:700;color:var(--err)', text:'⚠️ Не подключён: не задан ключ Evolution API'});
+    if (d.state === 'error') return h('div', {style:'font-size:18px;font-weight:700;color:var(--err)', text:'⚠️ ' + (d.error || 'Evolution API не отвечает')});
+    return h('div', {style:'font-size:18px;font-weight:700', text:'⚪ Не подключён'});
+  }
+  function draw(d){
+    waStop();
+    box.innerHTML = '';
+    foot.textContent = '⚙️ Работает на Evolution API' + (d.version ? ' ' + d.version : '') + ' — на вашем сервере, из интернета закрыт.';
+    var cbox = h('div', {style:'display:flex;flex-direction:column;gap:12px'});
+    var out = h('div', {'class':'hint', style:'font-size:15px'});
+    var btns = [];
+    if (d.state === 'open') {
+      btns.push(h('button', {'class':'btn btn-danger', type:'button', onclick: function(){
+        if (!confirm('Отвязать номер WhatsApp от сервера?\n\nНомер перестанет работать через сервер. Данные CRM не удаляются. Подключить снова можно по QR.')) return;
+        out.textContent = 'Отключаю…';
+        api('POST', '/whatsapp/logout').then(function(){ setMsg('Номер отвязан', 'ok'); load(); }).catch(function(e){ out.textContent = e.message; }); }}, ['Отключить']));
+    } else if (d.state !== 'nokey' && d.state !== 'error') {
+      btns.push(h('button', {'class':'btn btn-main', type:'button', onclick: function(){ isPhone() ? showCode(cbox) : showQr(cbox, false); }}, ['Подключить']));
+    }
+    btns.push(h('button', {'class':'btn', type:'button', onclick: load}, ['🔄 Проверить']));
+    box.appendChild(h('div', {'class':'box'}, [h('b', {text:'Статус'}), stateLine(d),
+      d.state === 'open' ? h('div', {'class':'hint', style:'font-size:15px', text:'Сервер не помечает сообщения прочитанными, не держит номер всё время «в сети», не загружает старую историю и не трогает группы.'}) : null,
+      h('div', {style:'display:flex;gap:8px;flex-wrap:wrap'}, btns), out, cbox]));
+
+    // ключ Evolution API — только «задан / не задан»
+    var k = d.key || {};
+    var kin = h('input', {type:'password', autocomplete:'off', placeholder: k.keyOk ? 'Ключ задан. Вставьте новый, чтобы заменить' : 'Ключ Evolution API'});
+    var kout = h('div', {'class':'hint'});
+    box.appendChild(h('details', {'class':'box'}, [h('summary', {style:'cursor:pointer;font-weight:700'}, ['🔑 Ключ Evolution API: ' + (k.keyOk ? 'задан ✅' : k.hasKey ? 'сохранён, но не читается ⚠️' : 'не задан')]),
+      h('div', {'class':'hint', style:'font-size:15px', text:'Ключ хранится в базе зашифрованным и в браузер не передаётся. Обычно его вписывает установщик на сервере — сюда нужно только для замены.'}),
+      !k.secret ? h('div', {style:'color:var(--err);font-weight:600', text:'На сервере не задан мастер-ключ KIT_SECRET_KEY — запустите обновление (install.sh).'}) : null,
+      h('label', {'class':'f'}, ['Новый ключ', kin]),
+      h('div', null, [h('button', {'class':'btn', type:'button', onclick: function(){
+        if (!kin.value.trim()) { kout.textContent = 'Вставьте ключ'; return; }
+        kout.textContent = 'Проверяю ключ…';
+        api('PUT', '/whatsapp/key', {key: kin.value.trim()}).then(function(){ kin.value = ''; setMsg('Ключ сохранён', 'ok'); load(); }).catch(function(e){ kout.textContent = e.message; }); }}, ['Сохранить ключ'])]), kout]));
+
+    if (d.state === 'connecting') { isPhone() ? showCode(cbox) : showQr(cbox, false); }
+  }
+
+  // ждём, пока телефон подключится
+  function watch(cbox){
+    waEvery(function(){
+      api('GET', '/whatsapp').then(function(d){
+        if (d.state === 'open') { waStop(); setMsg('WhatsApp подключён ✅', 'ok'); draw(d); }
+      }).catch(function(){});
+    }, 3000);
+  }
+  function showQr(cbox, refresh){
+    waStop();
+    cbox.innerHTML = '';
+    var img = h('img', {alt:'QR для подключения WhatsApp', style:'width:280px;max-width:100%;height:auto;border:1px solid var(--line);border-radius:12px;background:#fff;padding:8px;display:none'});
+    var info = h('div', {'class':'hint', style:'font-size:15px', text:'Готовлю QR…'});
+    var shown = 0;
+    function getQr(isRefresh){
+      info.textContent = 'Готовлю QR…';
+      api('POST', '/whatsapp/connect', {refresh: !!isRefresh}).then(function(r){
+        if (r.state === 'open') { waStop(); load(); return; }
+        img.src = r.qr; img.style.display = 'block'; shown++;
+        info.textContent = 'QR обновляется сам каждые 25 секунд.';
+      }).catch(function(e){ info.textContent = e.message; });
+    }
+    cbox.appendChild(h('div', {style:'display:flex;flex-direction:column;gap:10px'}, [
+      h('ol', {style:'margin:0;padding-left:20px;font-size:15px;line-height:1.6'}, [
+        h('li', {text:'Откройте WhatsApp на телефоне проекта.'}),
+        h('li', {text:'Настройки (или ⋮) → «Связанные устройства» → «Привязка устройства».'}),
+        h('li', {text:'Наведите камеру на этот QR.'})]),
+      img, info,
+      h('div', {style:'display:flex;gap:8px;flex-wrap:wrap'}, [
+        h('button', {'class':'btn', type:'button', onclick: function(){ shown = 0; getQr(true); }}, ['🔄 Обновить QR']),
+        h('button', {'class':'btn', type:'button', onclick: function(){ showCode(cbox); }}, ['📱 Админка открыта на телефоне проекта? Код привязки'])])]));
+    getQr(refresh);
+    watch(cbox);
+    waEvery(function(){
+      if (shown >= 5) { info.textContent = 'QR устарел. Нажмите «Обновить QR», когда будете готовы.'; img.style.opacity = '.25'; return; }
+      img.style.opacity = '1'; getQr(false);
+    }, 25000);
+  }
+  function showCode(cbox){
+    waStop();
+    cbox.innerHTML = '';
+    var num = h('input', {type:'tel', inputmode:'tel', autocomplete:'tel', placeholder:'+7 701 123 45 67', style:'max-width:260px'});
+    var codeBox = h('div', {style:'font-size:34px;font-weight:800;letter-spacing:4px;display:none'});
+    var info = h('div', {'class':'hint', style:'font-size:15px'});
+    var getBtn = h('button', {'class':'btn btn-main', type:'button', onclick: function(){
+      if (!num.value.trim()) { info.textContent = 'Введите номер WhatsApp проекта'; return; }
+      info.textContent = 'Получаю код…'; getBtn.disabled = true;
+      api('POST', '/whatsapp/connect', {number: num.value.trim()}).then(function(r){
+        getBtn.disabled = false;
+        if (r.state === 'open') { waStop(); load(); return; }
+        codeBox.textContent = fmtCode(r.pairingCode); codeBox.style.display = 'block';
+        info.textContent = 'Введите этот код в WhatsApp. Код действует около минуты — если не успели, нажмите «Получить код» ещё раз.';
+        watch(cbox);
+      }).catch(function(e){ getBtn.disabled = false; info.textContent = e.message; }); }}, ['Получить код']);
+    cbox.appendChild(h('div', {style:'display:flex;flex-direction:column;gap:10px'}, [
+      h('ol', {style:'margin:0;padding-left:20px;font-size:15px;line-height:1.6'}, [
+        h('li', {text:'Введите номер WhatsApp проекта и нажмите «Получить код».'}),
+        h('li', {text:'В WhatsApp: Настройки → «Связанные устройства» → «Привязка устройства» → «Привязать по номеру телефона».'}),
+        h('li', {text:'Введите код, который появится здесь.'})]),
+      h('label', {'class':'f'}, ['Номер WhatsApp проекта', num]),
+      h('div', {style:'display:flex;gap:8px;flex-wrap:wrap'}, [getBtn, h('button', {'class':'btn', type:'button', onclick: function(){ showQr(cbox, false); }}, ['Показать QR'])]),
+      codeBox, info]));
+  }
+  load();
+}
+
 // ---------- журнал ----------
 function openLog(){
   var view = $('#view'); view.innerHTML = '';
@@ -738,7 +866,7 @@ function openMe(){
 }
 
 var start = (location.hash || '').slice(1);
-var allowed = U.sections.concat(['orders', 'bot'], U.users ? ['users'] : [], U.log ? ['log', 'server'] : [], ['me']);
+var allowed = U.sections.concat(['orders', 'bot'], U.users ? ['users', 'whatsapp'] : [], U.log ? ['log', 'server'] : [], ['me']);
 go(allowed.indexOf(start) >= 0 ? start : (U.sections[0] || 'me'));
 })();
 `;
