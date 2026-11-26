@@ -415,10 +415,13 @@ const wrap = (fn) => { try { return fn(); } catch (e) { if (e instanceof HttpErr
 function listDeals(user, tab) {
   const all = can(user, 'chatsAll');
   const where = { free: 'd.is_open = 1 AND d.assigned_to IS NULL', mine: 'd.is_open = 1 AND d.assigned_to = ?', all: 'd.is_open = 1',
-    closed: all ? 'd.is_open = 0' : 'd.is_open = 0 AND d.assigned_to = ?' }[tab] || 'd.is_open = 1 AND d.assigned_to IS NULL';
+    closed: all ? 'd.is_open = 0' : 'd.is_open = 0 AND d.assigned_to = ?',
+    // воронка: открытые + закрытые за 30 дней; продавец видит свои и ничьи
+    funnel: "(d.is_open = 1 OR d.last_at > CAST(strftime('%s', 'now', '-30 days') AS INTEGER))" + (all ? '' : ' AND (d.assigned_to IS NULL OR d.assigned_to = ?)')
+  }[tab] || 'd.is_open = 1 AND d.assigned_to IS NULL';
   if (tab === 'all' && !all) fail(403, 'Нет доступа');
   const args = where.includes('?') ? [user.id] : [];
-  const rows = db.prepare(`SELECT d.id, d.stage, d.is_open, d.assigned_to, u.name AS taker, c.name AS client, c.do_not_contact,
+  const rows = db.prepare(`SELECT d.id, d.stage, d.is_open, d.assigned_to, u.name AS taker, c.name AS client, c.do_not_contact, d.next_step, d.next_step_at,
       ${all ? 'c.review_note' : 'NULL AS review_note'}, d.last_at, d.first_in_at, d.first_reply_at,
       (SELECT CASE WHEN m.kind = 'text' THEN substr(m.text, 1, 90) ELSE m.kind END FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_text,
       (SELECT m.direction FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_dir
@@ -446,7 +449,7 @@ function dealView(user, id) {
   const write = chats.canWrite(user, d, all);
   return {
     deal: { id: d.id, stage: d.stage, is_open: !!d.is_open, assigned_to: d.assigned_to, taker: d.taker, source: d.source, created_at: d.created_at,
-      first_in_at: d.first_in_at, first_reply_at: d.first_reply_at,
+      first_in_at: d.first_in_at, first_reply_at: d.first_reply_at, next_step: d.next_step || '', next_step_at: d.next_step_at || '',
       first_reply_min: d.first_in_at && d.first_reply_at ? Math.max(0, Math.round((d.first_reply_at - d.first_in_at) / 60)) : null },
     client: { id: c.id, name: c.name, phone: c.phone, lid_only: !c.phone, do_not_contact: !!c.do_not_contact, review_note: all ? c.review_note : null },
     messages: msgs.map((x) => ({ ...x, media_url: x.media_status === 'ok' ? '/api/media/' + x.id : null })),
@@ -468,6 +471,12 @@ function updateDeal(user, id, body) {
       db.prepare('UPDATE deals SET stage = ?, is_open = ? WHERE id = ?').run(body.stage, open, d.id);
     }
     if (body.do_not_contact !== undefined) db.prepare('UPDATE clients SET do_not_contact = ? WHERE id = ?').run(body.do_not_contact ? 1 : 0, d.client_id);
+    if (body.next_step !== undefined || body.next_step_at !== undefined) {
+      const text = str(body.next_step ?? d.next_step ?? '', 'Следующий шаг', { required: false, max: 200 });
+      const at = String(body.next_step_at ?? d.next_step_at ?? '').trim();
+      if (at && (!/^\d{4}-\d{2}-\d{2}$/.test(at) || isNaN(Date.parse(at)))) fail(400, 'Неверная дата следующего шага');
+      db.prepare('UPDATE deals SET next_step = ?, next_step_at = ? WHERE id = ?').run(text || null, at || null, d.id);
+    }
     if (body.review_done && all) db.prepare('UPDATE clients SET review_note = NULL WHERE id = ?').run(d.client_id);
     return { ok: true };
   });
@@ -494,6 +503,72 @@ function serveMedia(req, res, user, msgId) {
   }
   res.writeHead(200, { ...headers, 'Content-Length': st.size });
   return fs.createReadStream(file).pipe(res);
+}
+
+// ---------- «Чаты»: окно мессенджера поверх тех же данных ----------
+// чат = клиент; его сделка — открытая, а если открытой нет — последняя
+const CUR_DEAL = '(SELECT d.id FROM deals d WHERE d.client_id = c.id ORDER BY d.is_open DESC, d.id DESC LIMIT 1)';
+function chatVisible(user, row, all) { return all || (row.deal_id != null && (row.assigned_to == null || row.assigned_to === user.id)); }
+function listChats(user, tab, q) {
+  const all = can(user, 'chatsAll');
+  const rows = db.prepare(`SELECT c.id AS client_id, c.name, c.do_not_contact, ${all ? 'c.review_note' : 'NULL AS review_note'},
+      d.id AS deal_id, d.stage, d.is_open, d.assigned_to, u.name AS taker,
+      lm.id AS last_id, lm.kind AS last_kind, substr(lm.text, 1, 90) AS last_text, lm.direction AS last_dir, lm.ts AS last_ts,
+      (SELECT COUNT(*) FROM wa_messages m WHERE m.client_id = c.id AND m.direction = 'in' AND m.id > COALESCE(r.last_read_id, 0)) AS unread
+    FROM clients c
+    LEFT JOIN deals d ON d.id = ${CUR_DEAL}
+    LEFT JOIN users u ON u.id = d.assigned_to
+    LEFT JOIN chat_reads r ON r.client_id = c.id AND r.user_id = ?
+    JOIN wa_messages lm ON lm.id = (SELECT m2.id FROM wa_messages m2 WHERE m2.client_id = c.id ORDER BY m2.ts DESC, m2.id DESC LIMIT 1)`).all(user.id);
+  const needle = String(q || '').trim().toLowerCase().slice(0, 60);
+  let list = rows.filter((r) => chatVisible(user, r, all));
+  const counts = {
+    mine: list.filter((r) => r.assigned_to === user.id).length,
+    free: list.filter((r) => r.deal_id != null && r.assigned_to == null && r.is_open).length,
+    all: list.length,
+    unread: list.reduce((a, r) => a + (r.unread > 0 ? 1 : 0), 0)
+  };
+  if (tab === 'mine') list = list.filter((r) => r.assigned_to === user.id);
+  else if (tab === 'free') list = list.filter((r) => r.deal_id != null && r.assigned_to == null && r.is_open);
+  if (needle) list = list.filter((r) => String(r.name || '').toLowerCase().includes(needle));
+  list.sort((a, b) => (b.unread > 0) - (a.unread > 0) || b.last_ts - a.last_ts || b.last_id - a.last_id);
+  return { chats: list.slice(0, 300), counts, stages: chats.STAGES, all };
+}
+function chatRow(user, clientId) {
+  const r = db.prepare(`SELECT c.id AS client_id, d.id AS deal_id, d.assigned_to FROM clients c LEFT JOIN deals d ON d.id = ${CUR_DEAL} WHERE c.id = ?`).get(clientId);
+  if (!r) fail(404, 'Чат не найден');
+  if (!chatVisible(user, r, can(user, 'chatsAll'))) fail(403, 'Этот чат ведёт другой сотрудник');
+  return r;
+}
+function chatView(user, clientId) {
+  const r = chatRow(user, clientId);
+  if (r.deal_id) return { ...dealView(user, r.deal_id), client_id: r.client_id };
+  // клиент без сделки (например, старая история) — только руководителю, только чтение
+  const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
+  const msgs = db.prepare(`SELECT m.id, m.direction, m.source, m.kind, m.text, m.media_status, m.media_mime, m.media_seconds, m.status, m.error, m.ts, u.name AS author
+    FROM wa_messages m LEFT JOIN users u ON u.id = m.author_id WHERE m.client_id = ? ORDER BY m.ts DESC, m.id DESC LIMIT 500`).all(c.id).reverse();
+  return { client_id: c.id, deal: null, client: { id: c.id, name: c.name, phone: c.phone, lid_only: !c.phone, do_not_contact: !!c.do_not_contact, review_note: c.review_note },
+    messages: msgs.map((x) => ({ ...x, media_url: x.media_status === 'ok' ? '/api/media/' + x.id : null })),
+    can: { take: false, write: false, reply: false, stage: false, all: true }, stages: chats.STAGES, me: user.id };
+}
+function markRead(user, clientId, lastId) {
+  chatRow(user, clientId);
+  const max = db.prepare('SELECT MAX(id) AS m FROM wa_messages WHERE client_id = ?').get(clientId).m || 0;
+  const id = Math.min(Number(lastId) || 0, max);
+  db.prepare(`INSERT INTO chat_reads (user_id, client_id, last_read_id) VALUES (?, ?, ?)
+    ON CONFLICT(user_id, client_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)`).run(user.id, clientId, id);
+  return { ok: true };
+}
+function listTemplates() { return db.prepare('SELECT id, title, text, sort FROM reply_templates ORDER BY sort, id').all(); }
+function saveTemplate(body, id) {
+  const title = str(body.title, 'Название', { max: 40 });
+  const text = str(body.text, 'Текст', { max: 2000 });
+  if (id) {
+    if (!db.prepare('UPDATE reply_templates SET title = ?, text = ?, updated_at = datetime(\'now\') WHERE id = ?').run(title, text, id).changes) fail(404, 'Заготовка не найдена');
+    return { id };
+  }
+  const sort = db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS s FROM reply_templates').get().s;
+  return { id: Number(db.prepare('INSERT INTO reply_templates (title, text, sort) VALUES (?, ?, ?)').run(title, text, sort).lastInsertRowid) };
 }
 
 // ---------- HTTP ----------
@@ -659,6 +734,19 @@ async function api(req, res, url) {
       try { const k = await wa.setKey(body.key, user.name); hookUp().then((r) => console.log('WhatsApp:', r)); return send(res, 200, { key: k }); } catch (e) { waFail(e); }
     }
     fail(404, 'Не найдено');
+  }
+
+  // ---------- «Чаты» ----------
+  if (p === '/chats' && method === 'GET') { need(user, 'chats'); return send(res, 200, listChats(user, url.searchParams.get('tab'), url.searchParams.get('q'))); }
+  if ((m = p.match(/^\/chats\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); return send(res, 200, chatView(user, Number(m[1]))); }
+  if ((m = p.match(/^\/chats\/(\d+)\/read$/)) && method === 'POST') { need(user, 'chats'); return send(res, 200, markRead(user, Number(m[1]), body.last_id)); }
+  if (p === '/templates' && method === 'GET') { need(user, 'chats'); return send(res, 200, { templates: listTemplates(), canEdit: can(user, 'chatsAll') }); }
+  if (p === '/templates' && method === 'POST') { need(user, 'chatsAll'); return send(res, 200, saveTemplate(body)); }
+  if ((m = p.match(/^\/templates\/(\d+)$/)) && method === 'PUT') { need(user, 'chatsAll'); return send(res, 200, saveTemplate(body, Number(m[1]))); }
+  if ((m = p.match(/^\/templates\/(\d+)$/)) && method === 'DELETE') {
+    need(user, 'chatsAll');
+    db.prepare('DELETE FROM reply_templates WHERE id = ?').run(Number(m[1]));
+    return send(res, 200, { ok: true });
   }
 
   // ---------- чаты WhatsApp: сделки и переписка ----------

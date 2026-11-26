@@ -68,7 +68,8 @@ const NAV = [
   ['prodazhi', 'Продажи', null],
   ['otchety', 'Отчёты', null],
   ['klienty', 'Клиенты', null, true],
-  ['chaty', 'Чаты и заявки', 'chats'],
+  ['chats', 'Чаты', 'chats'],
+  ['chaty', 'Сделки', 'chats'],
   ['1c', 'Обмен с 1С', 'reportsAll', true],
   ['whatsapp', 'WhatsApp', 'whatsapp'],
   ['sotrudniki', 'Сотрудники и доступ', 'staff'],
@@ -154,6 +155,7 @@ async function render() {
   closeModal();
   waStop();
   chatStop();
+  messStop();
   if (location.hash !== lastRoute) { lastRoute = location.hash; window.scrollTo(0, 0); }
   acts = commonActs();
   inputs = {};
@@ -168,7 +170,7 @@ async function render() {
     const item = NAV.find(([r]) => r === route);
     if (!item || !allowed(item[2])) return go(defaultRoute());
     const pages = { kassa: pageKassa, sklad: pageSklad, prihod: pagePrihod, prodazhi: pageProdazhi, otchety: pageOtchety,
-      klienty: pageSoon, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, sotrudniki: pageStaff, sistema: pageSystem };
+      klienty: pageSoon, chats: pageChats, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, sotrudniki: pageStaff, sistema: pageSystem };
     await pages[route](route, rest);
   } catch (e) {
     if (state.me) oops(e);
@@ -776,7 +778,7 @@ async function pageChaty(route, rest) {
   if (rest && rest[0]) return pageDeal(route, Number(rest[0]));
   if (!state.chatTab) state.chatTab = 'free';
   const [d, tgHtml] = await Promise.all([api('GET', '/deals?tab=' + state.chatTab), tgBlock()]);
-  const tabs = [['free', `Ничьи · ${d.counts.free}`], ['mine', `Мои · ${d.counts.mine}`]].concat(d.all ? [['all', 'Все открытые']] : [], [['closed', 'Закрытые']]);
+  const tabs = [['funnel', 'Воронка'], ['free', `Ничьи · ${d.counts.free}`], ['mine', `Мои · ${d.counts.mine}`]].concat(d.all ? [['all', 'Все открытые']] : [], [['closed', 'Закрытые']]);
   const rows = d.deals.map((x) => `<tr style="cursor:pointer" data-act="open" data-id="${x.id}">
       <td><div class="b">${esc(x.client || 'Без имени')}${x.review_note ? ' <span class="tag few" title="Проверьте: возможно, это тот же клиент">⚠️ проверить</span>' : ''}${x.do_not_contact ? ' <span class="tag zero">не писать</span>' : ''}</div>
         <div class="mut">№${x.id} · WhatsApp</div></td>
@@ -785,12 +787,12 @@ async function pageChaty(route, rest) {
       <td>${x.taker ? esc(x.taker) : '<span class="tag few">ничья</span>'}</td>
       <td class="r mut" style="font-size:13px">${fmtTs(x.last_at)}</td></tr>`).join('');
   shell(route, {
-    title: 'Чаты и заявки',
-    sub: 'Клиенты из WhatsApp. Новая сделка появляется сама, как только клиент напишет.',
+    title: 'Сделки',
+    sub: 'Клиенты из WhatsApp. Новая сделка появляется сама, как только клиент напишет. Переписываться удобнее в «Чатах».',
     tools: `<div class="seg" role="group" aria-label="Список">${tabs.map(([k, v]) => `<button type="button" class="${state.chatTab === k ? 'on' : ''}" aria-pressed="${state.chatTab === k}" data-act="tab" data-t="${k}">${v}</button>`).join('')}</div>`,
     body: `${tgHtml}
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Клиент</th><th>Последнее сообщение</th><th>Этап</th><th>Ведёт</th><th class="r">Когда</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="5" class="empty">${state.chatTab === 'free' ? 'Новых клиентов нет — все разобраны 👍' : 'Здесь пока пусто'}</td></tr>`}</tbody></table></div>`
+      ${state.chatTab === 'funnel' ? funnelHtml(d) : `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Клиент</th><th>Последнее сообщение</th><th>Этап</th><th>Ведёт</th><th class="r">Когда</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="empty">${state.chatTab === 'free' ? 'Новых клиентов нет — все разобраны 👍' : 'Здесь пока пусто'}</td></tr>`}</tbody></table></div>`}`
   });
   Object.assign(acts, {
     tab: (el) => { state.chatTab = el.dataset.t; render(); },
@@ -905,6 +907,205 @@ async function pageDeal(route, id) {
   chatEvery(() => refresh(false), 5000);
 }
 
+// ---------- «Чаты»: все переписки в одном окне ----------
+let messTimers = [];
+function messStop() { messTimers.forEach((t) => clearInterval(t)); messTimers = []; document.onvisibilitychange = null; }
+const messEvery = (fn, ms) => messTimers.push(setInterval(() => { if (!location.hash.startsWith('#/chats')) return messStop(); fn(); }, ms));
+
+async function pageChats(route, rest) {
+  messStop();
+  const S = state.mess || (state.mess = { tab: state.me.can.chatsAll ? 'all' : 'all', q: '' });
+  const openId = rest && rest[0] ? Number(rest[0]) : 0;
+  let [list, tpl] = await Promise.all([api('GET', `/chats?tab=${S.tab}&q=${encodeURIComponent(S.q)}`), api('GET', '/templates').catch(() => ({ templates: [], canEdit: false }))]);
+  let chat = null;
+  if (openId) { try { chat = await api('GET', '/chats/' + openId); } catch (e) { oops(e); return go('chats'); } }
+  const tabs = [['mine', 'Мои'], ['free', 'Ничьи'], ['all', 'Все']];
+  shell(route, {
+    title: 'Чаты',
+    sub: 'Все переписки WhatsApp в одном окне. Новые сообщения появляются сами.',
+    body: `<div class="mess ${openId ? 'show-chat' : 'show-list'}" id="mess">
+      <section class="mess-list card" aria-label="Список чатов">
+        <div class="mess-tools">
+          <label for="m-q" class="sr">Поиск по имени</label>
+          <input id="m-q" type="search" class="input" placeholder="Поиск по имени" value="${esc(S.q)}" data-in="mq" autocomplete="off">
+          <div class="seg" role="group" aria-label="Фильтр">${tabs.map(([k, n]) => `<button type="button" class="${S.tab === k ? 'on' : ''}" aria-pressed="${S.tab === k}" data-act="mtab" data-t="${k}">${n} <span class="mut" id="cnt-${k}"></span></button>`).join('')}</div>
+        </div>
+        <div id="m-list" class="mess-items" role="list"></div>
+      </section>
+      <section class="mess-chat card" aria-label="Переписка">${openId ? `
+        <header class="mess-head"><button type="button" class="btn small mess-back" data-act="mback" aria-label="Назад к списку">←</button>
+          <div style="flex:1;min-width:0"><b id="m-name"></b><div class="mut" id="m-sub"></div></div>
+          <button type="button" class="btn small mess-info" data-act="minfo" aria-label="Сделка">ⓘ</button></header>
+        <div id="msgs" class="msgs mess-msgs" aria-live="polite"></div>
+        <div id="m-reply"></div>` : '<p class="empty" style="margin:auto">Выберите чат слева</p>'}
+      </section>
+      <aside class="mess-deal card" id="m-deal" aria-label="Сделка">${openId ? '' : '<p class="empty">Здесь будет карточка сделки</p>'}</aside>
+    </div>`
+  });
+
+  // --- список ---
+  const drawList = (d) => {
+    for (const [k] of tabs) { const el = document.getElementById('cnt-' + k); if (el) el.textContent = d.counts[k] ? '· ' + d.counts[k] : ''; }
+    const box = document.getElementById('m-list');
+    if (!box) return;
+    box.innerHTML = d.chats.map((c) => `<a role="listitem" href="#/chats/${c.client_id}" class="mess-item ${c.client_id === openId ? 'on' : ''} ${c.unread ? 'unread' : ''}">
+        <div class="mi-top"><b class="mi-name">${esc(c.name || 'Без имени')}</b><span class="mut">${fmtTs(c.last_ts)}</span></div>
+        <div class="mi-bot"><span class="mi-text">${c.last_dir === 'out' ? '<span class="mut">Вы: </span>' : ''}${esc(KIND[c.last_kind] && c.last_kind !== 'text' ? KIND[c.last_kind] : (c.last_text || ''))}</span>
+          ${c.unread ? `<span class="badge" aria-label="Непрочитанных: ${c.unread}">${c.unread}</span>` : ''}</div>
+        <div class="mi-tags">${c.deal_id ? `<span class="tag ${STAGE_TAG[c.stage]}">${esc(d.stages[c.stage])}</span>` : '<span class="tag">без сделки</span>'}
+          ${c.deal_id && !c.assigned_to && c.is_open ? '<span class="tag few">ничья</span>' : c.taker ? `<span class="mut">${esc(c.taker)}</span>` : ''}
+          ${c.do_not_contact ? '<span class="tag zero">не писать</span>' : ''}${c.review_note ? '<span class="tag few">⚠️</span>' : ''}</div></a>`).join('')
+      || `<p class="empty">${S.q ? 'Никого не нашли' : 'Чатов пока нет'}</p>`;
+    document.title = (d.counts.unread ? `(${d.counts.unread}) ` : '') + 'Чаты · Кит';
+  };
+  drawList(list);
+  const reloadList = async () => { try { drawList(await api('GET', `/chats?tab=${S.tab}&q=${encodeURIComponent(S.q)}`)); } catch { /* позже */ } };
+
+  // --- переписка и сделка ---
+  let lastSig = '', lastCan = '', lastRead = 0;
+  const markRead = () => {
+    if (!chat || document.visibilityState !== 'visible' || !chat.messages.length) return;
+    const maxId = Math.max(...chat.messages.map((x) => x.id));
+    if (maxId <= lastRead) return;
+    lastRead = maxId;
+    api('POST', `/chats/${openId}/read`, { last_id: maxId }).then(reloadList).catch(() => {});
+  };
+  const drawChat = () => {
+    if (!chat) return;
+    const dl = chat.deal, c = chat.client;
+    document.getElementById('m-name').textContent = c.name || 'Клиент без имени';
+    document.getElementById('m-sub').textContent = 'WhatsApp' + (dl ? ' · ' + chat.stages[dl.stage] + (dl.taker ? ' · ведёт ' + dl.taker : ' · ничья') : ' · без сделки');
+    const box = document.getElementById('msgs');
+    const sig = chat.messages.map((x) => x.id + x.media_status + x.status).join(',');
+    if (sig !== lastSig) {
+      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      box.innerHTML = chat.messages.map(msgHtml).join('') || '<p class="empty">Сообщений пока нет</p>';
+      if (!lastSig || nearBottom) box.scrollTop = box.scrollHeight;
+      lastSig = sig;
+    }
+    const canSig = JSON.stringify(chat.can) + c.do_not_contact;
+    if (canSig !== lastCan) { document.getElementById('m-reply').innerHTML = replyHtml(); lastCan = canSig; }
+    const deal = document.getElementById('m-deal');
+    if (!deal.contains(document.activeElement) || document.activeElement === document.body) deal.innerHTML = dealHtml();
+    markRead();
+  };
+  const replyHtml = () => {
+    const c = chat.client;
+    if (chat.can.reply) return `<div class="mess-reply">
+        <label for="wa-text" class="sr">Ответ клиенту</label>
+        <textarea id="wa-text" class="input" rows="2" maxlength="4000" placeholder="Ответ уйдёт с номера проекта… Ctrl+Enter — отправить"></textarea>
+        <div class="toolbar"><button type="button" class="btn" data-act="tplOpen" aria-expanded="false">📋 Заготовки</button>
+          <button type="button" class="btn primary" data-act="send">Отправить</button><span class="mut" id="send-state"></span></div>
+        <div id="tpl-box" class="tpl-box" hidden></div></div>`;
+    if (!chat.deal) return '<p class="note">У клиента нет сделки — отвечать отсюда нельзя.</p>';
+    if (c.do_not_contact) return '<p class="note">Клиент отмечен «Не писать этому клиенту» — отправка выключена.</p>';
+    if (chat.can.take) return '<p class="note">Чтобы ответить, нажмите «Взял» справа (на телефоне — ⓘ).</p>';
+    if (!chat.can.write) return '<p class="note">Этот чат ведёт другой сотрудник.</p>';
+    return '<p class="note">Клиент ещё не писал нам — отвечать можно только в чат, где клиент написал сам.</p>';
+  };
+  const dealHtml = () => {
+    const dl = chat.deal, c = chat.client, w = chat.can.write;
+    if (!dl) return `<h2>Сделки нет</h2><p class="mut">Это старая переписка без сделки.</p>`;
+    const fr = dl.first_reply_min != null ? `через ${dl.first_reply_min} мин` : dl.first_in_at ? `<span style="color:#B3261E">ещё не ответили</span>` : '—';
+    return `<div class="mess-deal-head"><h2 style="margin:0">Сделка №${dl.id}</h2><button type="button" class="btn small mess-close" data-act="minfo" aria-label="Закрыть">✕</button></div>
+      ${c.review_note ? `<p class="note">⚠️ ${esc(c.review_note)}</p>` : ''}
+      <div class="kv"><span class="mut">Телефон</span><span>${c.phone ? esc(c.phone) : '<span class="mut">скрыт</span>'}</span></div>
+      <div class="kv"><span class="mut">Первый ответ</span><span>${fr}</span></div>
+      <div class="kv"><span class="mut">Ответственный</span><span>${dl.taker ? esc(dl.taker) : '<span class="tag few">ничья</span>'}</span></div>
+      ${chat.can.take ? '<button type="button" class="btn go" data-act="take">✋ Взял</button>' : ''}
+      <div class="field"><label for="m-stage">Этап</label><select id="m-stage" class="input" data-ch="mstage" ${w ? '' : 'disabled'}>
+        ${Object.entries(chat.stages).map(([k, n]) => `<option value="${k}" ${dl.stage === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+      <div class="field"><label for="m-next">Следующий шаг</label><input id="m-next" class="input" maxlength="200" value="${esc(dl.next_step)}" placeholder="например: позвонить про оплату" ${w ? '' : 'disabled'}></div>
+      <div class="field"><label for="m-next-at">Дата</label><input id="m-next-at" type="date" class="input" value="${esc(dl.next_step_at)}" ${w ? '' : 'disabled'}></div>
+      ${w ? '<button type="button" class="btn" data-act="saveNext">Сохранить шаг</button>' : ''}
+      ${w ? `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-ch="mdnc" ${c.do_not_contact ? 'checked' : ''}> Не писать этому клиенту</label>`
+        : c.do_not_contact ? '<span class="tag zero">Не писать этому клиенту</span>' : ''}
+      <a class="btn" href="#/chaty/${dl.id}" style="text-align:center;text-decoration:none">Открыть сделку →</a>`;
+  };
+  const reloadChat = async () => {
+    if (!openId) return;
+    try { chat = await api('GET', '/chats/' + openId); drawChat(); }
+    catch (e) { if (/другой сотрудник|не найден/i.test(e.message)) { toast(e.message, true); go('chats'); } }
+  };
+  if (chat) drawChat();
+
+  const tplBox = () => document.getElementById('tpl-box');
+  const drawTpl = () => {
+    tplBox().innerHTML = `${tpl.templates.map((t) => `<button type="button" class="tpl" data-act="tplUse" data-id="${t.id}"><b>${esc(t.title)}</b><span>${esc(t.text)}</span></button>`).join('') || '<p class="mut">Заготовок нет</p>'}
+      ${tpl.canEdit ? '<button type="button" class="btn small" data-act="tplEdit">✎ Править заготовки</button>' : ''}`;
+  };
+  const tplEditor = () => openModal(`<h2>Заготовки ответов</h2>
+      <p class="mut" style="margin:0">Заготовка только вставляется в поле ответа — отправляет менеджер сам.</p>
+      ${tpl.templates.map((t) => `<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
+        <input class="input" id="tt-${t.id}" maxlength="40" value="${esc(t.title)}" aria-label="Название">
+        <textarea class="input" id="tx-${t.id}" rows="3" maxlength="2000" aria-label="Текст">${esc(t.text)}</textarea>
+        <div class="toolbar"><button type="button" class="btn small primary" data-act="tplSave" data-id="${t.id}">Сохранить</button>
+          <button type="button" class="btn small danger" data-act="tplDel" data-id="${t.id}">Удалить</button></div></div>`).join('')}
+      <div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px"><b>Новая заготовка</b>
+        <input class="input" id="tt-new" maxlength="40" placeholder="Название, например: Доставка">
+        <textarea class="input" id="tx-new" rows="3" maxlength="2000" placeholder="Текст ответа"></textarea>
+        <div><button type="button" class="btn small primary" data-act="tplSave" data-id="">Добавить</button></div></div>
+      <div class="acts"><button type="button" class="btn" data-act="close">Закрыть</button></div>`);
+  const reloadTpl = async () => { tpl = await api('GET', '/templates'); if (tplBox() && !tplBox().hidden) drawTpl(); };
+
+  Object.assign(acts, {
+    close: closeModal,
+    mtab: (el) => { S.tab = el.dataset.t; document.querySelectorAll('[data-act=mtab]').forEach((b) => { b.classList.toggle('on', b === el); b.setAttribute('aria-pressed', b === el); }); reloadList(); },
+    mback: () => go('chats'),
+    minfo: () => document.getElementById('mess').classList.toggle('show-deal'),
+    take: async (el) => { el.disabled = true; try { await api('POST', `/deals/${chat.deal.id}/take`, {}); toast('Чат ваш ✅'); } catch (e) { oops(e); } await reloadChat(); reloadList(); },
+    send: async (el) => {
+      const t = val('#wa-text').trim();
+      if (!t) return toast('Напишите ответ', true);
+      el.disabled = true; document.getElementById('send-state').textContent = 'Отправляю…';
+      try { await api('POST', `/deals/${chat.deal.id}/reply`, { text: t }); document.getElementById('wa-text').value = ''; document.getElementById('send-state').textContent = 'Отправлено ✓'; }
+      catch (e) { document.getElementById('send-state').textContent = ''; oops(e); }
+      el.disabled = false; await reloadChat(); reloadList();
+    },
+    saveNext: async () => {
+      try { await api('PUT', '/deals/' + chat.deal.id, { next_step: val('#m-next'), next_step_at: val('#m-next-at') }); toast('Следующий шаг сохранён'); document.activeElement.blur(); await reloadChat(); }
+      catch (e) { oops(e); }
+    },
+    tplOpen: (el) => { const b = tplBox(); b.hidden = !b.hidden; el.setAttribute('aria-expanded', !b.hidden); if (!b.hidden) drawTpl(); },
+    tplUse: (el) => {
+      const t = tpl.templates.find((x) => x.id === Number(el.dataset.id)); const ta = document.getElementById('wa-text');
+      if (!t || !ta) return;
+      ta.value = ta.value.trim() ? ta.value.replace(/\s+$/, '') + '\n' + t.text : t.text;
+      tplBox().hidden = true; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    },
+    tplEdit: () => tplEditor(),
+    tplSave: async (el) => {
+      const id = el.dataset.id, k = id || 'new';
+      try { await api(id ? 'PUT' : 'POST', id ? '/templates/' + id : '/templates', { title: val('#tt-' + k), text: val('#tx-' + k) }); toast('Заготовка сохранена'); await reloadTpl(); tplEditor(); }
+      catch (e) { oops(e); }
+    },
+    tplDel: async (el) => {
+      if (!confirm('Удалить эту заготовку?')) return;
+      try { await api('DELETE', '/templates/' + el.dataset.id); toast('Удалено'); await reloadTpl(); tplEditor(); } catch (e) { oops(e); }
+    }
+  });
+  let qTimer = null;
+  inputs = {
+    mq: (el) => { S.q = el.value; clearTimeout(qTimer); qTimer = setTimeout(reloadList, 250); },
+    mstage: async (el) => { try { await api('PUT', '/deals/' + chat.deal.id, { stage: el.value }); toast('Этап: ' + chat.stages[el.value]); el.blur(); } catch (e) { oops(e); } await reloadChat(); reloadList(); },
+    mdnc: async (el) => { try { await api('PUT', '/deals/' + chat.deal.id, { do_not_contact: el.checked }); toast(el.checked ? 'Клиенту больше не пишем' : 'Писать снова можно'); el.blur(); } catch (e) { oops(e); } await reloadChat(); }
+  };
+  document.onvisibilitychange = markRead;
+  messEvery(() => { if (!document.querySelector('.modal-bg')) { reloadList(); reloadChat(); } }, 3000);
+}
+
+// ---------- воронка сделок ----------
+function funnelHtml(d) {
+  const cols = Object.entries(d.stages);
+  return `<div class="funnel">${cols.map(([k, n]) => {
+    const items = d.deals.filter((x) => x.stage === k);
+    return `<section class="fcol" aria-label="${esc(n)}"><h3>${esc(n)} <span class="mut">${items.length}</span></h3>
+      ${items.map((x) => `<a class="fcard" href="#/chaty/${x.id}"><b>${esc(x.client || 'Без имени')}</b>
+        <span class="mut">${x.taker ? esc(x.taker) : 'ничья'} · ${fmtTs(x.last_at)}</span>
+        ${x.next_step ? `<span class="fnext">➜ ${esc(x.next_step)}${x.next_step_at ? ' · ' + esc(x.next_step_at.split('-').reverse().join('.')) : ''}</span>` : ''}</a>`).join('') || '<p class="mut" style="margin:0">—</p>'}</section>`;
+  }).join('')}</div>`;
+}
+
 // ---------- WhatsApp (Evolution API; руководитель и владелец) ----------
 let waTimers = [];
 function waStop() { waTimers.forEach((t) => { clearInterval(t); clearTimeout(t); }); waTimers = []; }
@@ -948,7 +1149,7 @@ async function pageWhatsapp(route) {
       ${t && t.canConfigure ? `<section class="card" style="display:flex;flex-direction:column;gap:12px">
         <h2 style="margin:0">🤖 Telegram-бот для уведомлений о новых клиентах</h2>
         <div>${t.status === 'ok' ? `<span class="pill ok">Работает: @${esc(t.username)}</span>` : t.status === 'error' ? `<span class="pill warn">⚠️ ${esc(t.lastError)}</span>` : '<span class="pill">Не подключён</span>'}</div>
-        <p class="mut" style="margin:0;font-size:14px">Отдельный бот для CRM: создайте его в @BotFather (команда /newbot) и вставьте сюда токен. Бот сайта и бот сервера сюда не подходят. Потом каждый сотрудник нажимает «Подключить мой Telegram» в разделе «Чаты и заявки».</p>
+        <p class="mut" style="margin:0;font-size:14px">Отдельный бот для CRM: создайте его в @BotFather (команда /newbot) и вставьте сюда токен. Бот сайта и бот сервера сюда не подходят. Потом каждый сотрудник нажимает «Подключить мой Telegram» в разделе «Сделки».</p>
         <div class="field"><label for="tg-token">Токен бота</label><input id="tg-token" type="password" class="input" autocomplete="off" placeholder="${t.hasToken ? 'Токен сохранён. Вставьте новый, чтобы заменить' : '1234567890:AAH…'}"></div>
         <div class="toolbar"><button type="button" class="btn primary" data-act="tgSave">Сохранить и запустить</button>
           ${t.hasToken ? '<button type="button" class="btn danger" data-act="tgDrop">Отключить бота</button>' : ''}</div>

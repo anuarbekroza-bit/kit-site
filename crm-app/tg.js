@@ -89,7 +89,7 @@ async function handle(u) {
   if (sm) {
     const r = db.prepare('SELECT user_id, expires FROM tg_codes WHERE hash = ?').get(sha(sm[1]));
     db.prepare('DELETE FROM tg_codes WHERE hash = ?').run(sha(sm[1]));
-    if (!r || r.expires < Date.now()) return say(m.chat.id, 'Ссылка устарела. Откройте CRM → «Чаты и заявки» → «Подключить мой Telegram» ещё раз.');
+    if (!r || r.expires < Date.now()) return say(m.chat.id, 'Ссылка устарела. Откройте CRM → «Сделки» → «Подключить мой Telegram» ещё раз.');
     const name = [m.from && m.from.first_name, m.from && m.from.last_name].filter(Boolean).join(' ') || (m.from && m.from.username) || '';
     db.prepare('INSERT INTO tg_links (chat_id, user_id, tg_name) VALUES (?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET user_id = excluded.user_id, tg_name = excluded.tg_name')
       .run(String(m.chat.id), r.user_id, name.slice(0, 60));
@@ -97,8 +97,8 @@ async function handle(u) {
     return say(m.chat.id, `✅ Готово, ${esc(u2 ? u2.name : '')}! Сюда будут приходить новые клиенты из WhatsApp с кнопкой «Взял».`);
   }
   const user = userByChat(m.chat.id);
-  return say(m.chat.id, user ? 'Я присылаю новых клиентов из WhatsApp. Переписка — в CRM: ' + PUBLIC_URL + '/#/chaty'
-    : 'Чтобы получать уведомления, откройте CRM → «Чаты и заявки» → «Подключить мой Telegram».');
+  return say(m.chat.id, user ? 'Я присылаю новых клиентов из WhatsApp. Переписка — в CRM, раздел «Чаты»: ' + PUBLIC_URL + '/#/chats'
+    : 'Чтобы получать уведомления, откройте CRM → «Сделки» → «Подключить мой Telegram».');
 }
 
 async function onCallback(cq) {
@@ -149,7 +149,7 @@ async function notifySummary(count) {
   if (status !== 'ok') return 0;
   let n = 0;
   for (const r of recipients()) {
-    await say(r.chat_id, `📥 <b>Пока CRM не принимала сообщения, написали новые клиенты: ${count}.</b>\nОни уже в CRM — «Чаты и заявки» → «Ничьи».\n<a href="${PUBLIC_URL}/#/chaty">Открыть список</a>`)
+    await say(r.chat_id, `📥 <b>Пока CRM не принимала сообщения, написали новые клиенты: ${count}.</b>\nОни уже в CRM — раздел «Чаты».\n<a href="${PUBLIC_URL}/#/chats">Открыть чаты</a>`)
       .then(() => n++).catch(() => {});
   }
   return n;

@@ -169,6 +169,56 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 textarea.input { resize: vertical; min-height: 72px; }
 
+/* «Чаты» — окно мессенджера */
+.mess { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr) minmax(240px, 300px); gap: 16px; height: calc(100vh - 150px); min-height: 520px; }
+.mess > .card { padding: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.mess-tools { padding: 12px; display: flex; flex-direction: column; gap: 10px; border-bottom: 1px solid var(--line); }
+.mess-tools .seg button { flex: 1; }
+.mess-items { overflow-y: auto; flex: 1; }
+.mess-item { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border-bottom: 1px solid var(--line2); color: inherit; text-decoration: none; }
+.mess-item:hover { background: var(--bg); }
+.mess-item.on { background: var(--blue-l); }
+.mess-item.unread .mi-name { font-weight: 800; }
+.mi-top, .mi-bot { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.mi-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi-text { color: var(--ink2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mi-tags { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.badge { background: var(--green); color: #fff; border-radius: 999px; min-width: 22px; padding: 2px 7px; text-align: center; font-size: 12px; font-weight: 700; }
+.mess-head { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.mess-msgs { flex: 1; max-height: none; padding: 12px 16px; }
+#m-reply { padding: 12px 16px; border-top: 1px solid var(--line); }
+#m-reply .note { margin: 0; }
+.mess-reply { display: flex; flex-direction: column; gap: 8px; position: relative; }
+.mess-deal { padding: 16px !important; gap: 12px; overflow-y: auto !important; }
+.mess-deal-head { display: flex; justify-content: space-between; align-items: center; }
+.mess-back, .mess-info, .mess-close { display: none; }
+.tpl-box[hidden] { display: none; }
+.tpl-box { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: var(--card); }
+.tpl { text-align: left; border: 1px solid var(--line2); background: var(--bg); border-radius: 8px; padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.tpl:hover { border-color: var(--blue); }
+.tpl span { font-size: 13px; color: var(--muted); white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* воронка */
+.funnel { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 12px; overflow-x: auto; align-items: start; }
+.fcol { background: var(--line2); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.fcol h3 { font-size: 14px; margin: 2px 4px 4px; }
+.fcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; color: inherit; text-decoration: none; }
+.fcard:hover { border-color: var(--blue); }
+.fnext { font-size: 12px; color: var(--amber-ink); }
+@media (max-width: 1100px) {
+  .mess { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); }
+  .mess-deal { display: none !important; }
+  .mess.show-deal .mess-deal { display: flex !important; position: fixed; right: 12px; top: 12px; bottom: 12px; width: min(340px, calc(100vw - 24px)); z-index: 9; box-shadow: 0 8px 30px rgba(0,0,0,.18); }
+  .mess-info, .mess-close { display: inline-flex; }
+}
+@media (max-width: 760px) {
+  .mess { grid-template-columns: 1fr; height: calc(100vh - 120px); min-height: 0; }
+  .mess.show-list .mess-chat { display: none; }
+  .mess.show-chat .mess-list { display: none; }
+  .mess.show-chat .mess-chat { position: fixed; inset: 0; z-index: 8; border-radius: 0; border: none; height: 100%; height: 100dvh; }
+  .mess.show-deal .mess-deal { z-index: 9; }
+  .mess-back { display: inline-flex; }
+}
+
 @media (max-width: 760px) {
   .nav { max-width: none; flex-basis: 100%; flex-direction: row; flex-wrap: wrap; padding: 12px; }
   .brand { padding: 0 8px 0 0; }

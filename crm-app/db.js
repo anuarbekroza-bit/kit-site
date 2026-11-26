@@ -182,6 +182,29 @@ const MIGRATIONS = [
     message_id INTEGER NOT NULL,
     PRIMARY KEY (deal_id, chat_id)
   );
+  `,
+  // 3 — «Чаты»: прочитанность для сотрудников (только внутри CRM), следующий шаг сделки, заготовки ответов
+  `
+  CREATE TABLE chat_reads (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    client_id INTEGER NOT NULL REFERENCES clients(id),
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, client_id)
+  );
+  ALTER TABLE deals ADD COLUMN next_step TEXT;
+  ALTER TABLE deals ADD COLUMN next_step_at TEXT;
+  CREATE TABLE reply_templates (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    sort INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  INSERT INTO reply_templates (title, text, sort) VALUES
+    ('Цены', 'Здравствуйте! Цены на товар: [впишите цены]. Подскажите, пожалуйста, рост ребёнка — подберём размер.', 1),
+    ('Адрес', 'Наш магазин: [впишите адрес], г. Астана. Работаем [впишите часы]. Будем рады видеть вас!', 2),
+    ('Реквизиты', 'Реквизиты для оплаты: [впишите реквизиты]. После оплаты пришлите, пожалуйста, чек сюда.', 3),
+    ('Перезвоню', 'Спасибо за сообщение! Я уточню и перезвоню вам в ближайшее время.', 4);
   `
 ];
 
