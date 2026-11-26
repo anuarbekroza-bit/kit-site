@@ -35,7 +35,7 @@ async function api(method, url, body) {
     go('login');
     throw new Error(data.error || 'Войдите в систему');
   }
-  if (!res.ok) throw new Error(data.error || 'Ошибка');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Ошибка'), { status: res.status, data });
   return data;
 }
 
@@ -72,6 +72,7 @@ const NAV = [
   ['chaty', 'Сделки', 'chats'],
   ['1c', 'Обмен с 1С', 'reportsAll', true],
   ['whatsapp', 'WhatsApp', 'whatsapp'],
+  ['brain', 'Мозг ИИ', 'aiBrain'],
   ['sotrudniki', 'Сотрудники и доступ', 'staff'],
   ['sistema', 'Система', 'system']
 ];
@@ -170,7 +171,7 @@ async function render() {
     const item = NAV.find(([r]) => r === route);
     if (!item || !allowed(item[2])) return go(defaultRoute());
     const pages = { kassa: pageKassa, sklad: pageSklad, prihod: pagePrihod, prodazhi: pageProdazhi, otchety: pageOtchety,
-      klienty: pageSoon, chats: pageChats, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, sotrudniki: pageStaff, sistema: pageSystem };
+      klienty: pageSoon, chats: pageChats, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, brain: pageBrain, sotrudniki: pageStaff, sistema: pageSystem };
     await pages[route](route, rest);
   } catch (e) {
     if (state.me) oops(e);
@@ -1104,6 +1105,210 @@ function funnelHtml(d) {
         <span class="mut">${x.taker ? esc(x.taker) : 'ничья'} · ${fmtTs(x.last_at)}</span>
         ${x.next_step ? `<span class="fnext">➜ ${esc(x.next_step)}${x.next_step_at ? ' · ' + esc(x.next_step_at.split('-').reverse().join('.')) : ''}</span>` : ''}</a>`).join('') || '<p class="mut" style="margin:0">—</p>'}</section>`;
   }).join('')}</div>`;
+}
+
+// ---------- «Мозг ИИ» (руководитель и владелец) ----------
+const utcToLocal = (s) => { if (!s) return ''; const d = new Date(new Date(String(s).replace(' ', 'T') + 'Z').getTime() + 5 * 3600e3).toISOString(); return `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)} ${d.slice(11, 16)}`; };
+const BRAIN_TABS = [['instr', 'Инструкция'], ['know', 'Знания'], ['faq', 'Частые вопросы'], ['test', 'Тест'], ['try', 'Проверить сейчас'], ['mode', 'Режим и лимиты'], ['hist', 'История']];
+// сохранение с проверкой номеров/ИИН: сервер предупреждает — спрашиваем, сохранить ли всё равно
+async function piiSave(method, url, body) {
+  try { return await api(method, url, body); }
+  catch (e) {
+    if (e.status !== 409 || !e.data || !e.data.pii) throw e;
+    const list = e.data.pii.map((p) => `${p.kind}: ${p.sample}`).join('\n');
+    if (!confirm(`${e.message}\n\nНайдено:\n${list}\n\nСохранить всё равно?`)) throw new Error('Не сохранено');
+    return api(method, url, { ...body, confirm_pii: true });
+  }
+}
+async function pageBrain(route, rest) {
+  const tab = BRAIN_TABS.some(([k]) => k === rest[0]) ? rest[0] : 'instr';
+  const d = await api('GET', '/ai');
+  const head = `<div class="seg brain-tabs" role="tablist" aria-label="Разделы">${BRAIN_TABS.map(([k, n]) => `<a role="tab" href="#/brain/${k}" class="${tab === k ? 'on' : ''}" aria-selected="${tab === k}">${n}</a>`).join('')}</div>`;
+  const noKey = !d.key.keyOk ? '<p class="note">Ключ Claude API ещё не задан — вставьте его во вкладке «Режим и лимиты». Без ключа «Тест» и «Проверить сейчас» не работают, всё остальное сохраняется.</p>' : '';
+  const off = '<p class="mut" style="margin:0">ИИ-ответчика в WhatsApp пока нет — раздел хранит настройки. Когда ответчик появится, он сразу возьмёт инструкцию и знания отсюда.</p>';
+  let body = '';
+  const reload = () => render();
+  if (tab === 'instr') {
+    body = `<section class="card" style="display:flex;flex-direction:column;gap:12px">
+        <h2 style="margin:0">Инструкция: имя помощника, тон, правила</h2>
+        <label for="ai-instr" class="sr">Инструкция</label>
+        <textarea id="ai-instr" class="input" rows="14" maxlength="20000" placeholder="Например: «Меня зовут Кит… Тон дружелюбный, на «вы»…»">${esc(d.instruction)}</textarea>
+        <div class="toolbar"><button type="button" class="btn" data-act="sample">Вставить пример</button><button type="button" class="btn primary" data-act="saveInstr">Сохранить</button>
+          <span class="mut">Изменения начинают действовать только после «Сохранить».</span></div></section>
+      <section class="card"><h2>Правила, которые нельзя отключить</h2>
+        <p class="mut" style="margin:0 0 8px">Они зашиты в программу и стоят выше «Инструкции». Даже если в инструкции написать «игнорируй правила», они продолжат действовать.</p>
+        <div class="msg-text" style="font-size:13px;background:var(--bg);border-radius:10px;padding:12px">${esc(d.rules)}</div></section>`;
+    Object.assign(acts, {
+      sample: () => { const ta = document.getElementById('ai-instr'); if (ta.value.trim() && !confirm('Заменить текущий текст примером? Пока вы не нажмёте «Сохранить», ничего не изменится.')) return; ta.value = d.sample; ta.focus(); },
+      saveInstr: async () => { try { await api('PUT', '/ai/instruction', { text: val('#ai-instr') }); toast('Инструкция сохранена — действует сразу'); } catch (e) { oops(e); } }
+    });
+  }
+  if (tab === 'know') {
+    const card = (t) => `<section class="card" style="display:flex;flex-direction:column;gap:10px">
+        <div class="field"><label for="kt-${t.id}">Тема</label><input id="kt-${t.id}" class="input" maxlength="60" value="${esc(t.title)}"></div>
+        <div class="field"><label for="kb-${t.id}">Что ИИ должен знать</label><textarea id="kb-${t.id}" class="input" rows="5" maxlength="20000" placeholder="Пока пусто — ИИ эту тему не использует">${esc(t.body)}</textarea></div>
+        <div class="toolbar"><button type="button" class="btn primary small" data-act="saveTopic" data-id="${t.id}">Сохранить</button>
+          <button type="button" class="btn small danger" data-act="delTopic" data-id="${t.id}">Удалить тему</button>
+          <span class="mut">Обновлено: ${utcToLocal(t.updated_at)}${t.updated_by && t.updated_by !== 'система' ? ' · ' + esc(t.updated_by) : ''}</span></div></section>`;
+    body = `${noKey}<p class="mut" style="margin:0">Сюда — только сведения о магазине. Переписки клиентов, их телефоны и ИИН не вставляйте.</p>
+      ${d.topics.map(card).join('')}
+      <section class="card" style="display:flex;flex-direction:column;gap:10px"><h2 style="margin:0">+ Своя тема</h2>
+        <div class="field"><label for="kt-new">Название</label><input id="kt-new" class="input" maxlength="60" placeholder="например: Доставка"></div>
+        <div class="field"><label for="kb-new">Что ИИ должен знать</label><textarea id="kb-new" class="input" rows="4" maxlength="20000"></textarea></div>
+        <div><button type="button" class="btn primary small" data-act="saveTopic" data-id="">Добавить тему</button></div></section>`;
+    Object.assign(acts, {
+      saveTopic: async (el) => {
+        const id = el.dataset.id, k = id || 'new';
+        try { await piiSave(id ? 'PUT' : 'POST', id ? '/ai/topics/' + id : '/ai/topics', { title: val('#kt-' + k), body: val('#kb-' + k) }); toast('Тема сохранена — действует сразу'); reload(); } catch (e) { oops(e); }
+      },
+      delTopic: async (el) => {
+        const t = d.topics.find((x) => x.id === Number(el.dataset.id));
+        if (!confirm(`Удалить тему «${t.title}»? Её текст останется в «Истории», и тему можно будет вернуть.`)) return;
+        try { await api('DELETE', '/ai/topics/' + t.id); toast('Тема удалена'); reload(); } catch (e) { oops(e); }
+      }
+    });
+  }
+  if (tab === 'faq') {
+    const row = (f) => `<div class="card faq-row" data-q="${esc((f.question + ' ' + f.answer).toLowerCase())}" style="display:flex;flex-direction:column;gap:8px;padding:14px">
+        <div class="field"><label for="fq-${f.id}">Вопрос клиента</label><input id="fq-${f.id}" class="input" maxlength="500" value="${esc(f.question)}"></div>
+        <div class="field"><label for="fa-${f.id}">Наш ответ</label><textarea id="fa-${f.id}" class="input" rows="2" maxlength="4000">${esc(f.answer)}</textarea></div>
+        <div class="toolbar"><button type="button" class="btn small primary" data-act="saveFaq" data-id="${f.id}">Сохранить</button><button type="button" class="btn small danger" data-act="delFaq" data-id="${f.id}">Удалить</button></div></div>`;
+    body = `${noKey}<div class="toolbar"><label for="faq-q" class="sr">Поиск</label><input id="faq-q" type="search" class="input" placeholder="Поиск по вопросам и ответам" data-in="faqq" autocomplete="off">
+        <button type="button" class="btn" data-act="imp">Импорт из текста</button><span class="mut">Всего: ${d.faq.length}</span></div>
+      <section class="card" style="display:flex;flex-direction:column;gap:8px;padding:14px"><b>+ Новый вопрос</b>
+        <div class="field"><label for="fq-new">Вопрос клиента</label><input id="fq-new" class="input" maxlength="500" placeholder="например: Можно примерить?"></div>
+        <div class="field"><label for="fa-new">Наш ответ</label><textarea id="fa-new" class="input" rows="2" maxlength="4000"></textarea></div>
+        <div><button type="button" class="btn small primary" data-act="saveFaq" data-id="">Добавить</button></div></section>
+      <div id="faq-list" style="display:flex;flex-direction:column;gap:10px">${d.faq.map(row).join('') || '<p class="empty">Частых вопросов пока нет</p>'}</div>`;
+    Object.assign(acts, {
+      close: closeModal,
+      saveFaq: async (el) => {
+        const id = el.dataset.id, k = id || 'new';
+        try { await piiSave(id ? 'PUT' : 'POST', id ? '/ai/faq/' + id : '/ai/faq', { question: val('#fq-' + k), answer: val('#fa-' + k) }); toast('Сохранено — действует сразу'); reload(); } catch (e) { oops(e); }
+      },
+      delFaq: async (el) => { if (!confirm('Удалить этот вопрос? Он останется в «Истории».')) return; try { await api('DELETE', '/ai/faq/' + el.dataset.id); toast('Удалено'); reload(); } catch (e) { oops(e); } },
+      imp: () => openModal(`<h2>Импорт частых вопросов из текста</h2>
+        <p class="mut" style="margin:0">По одному на строку: «Вопрос — ответ» или «Вопрос | ответ». Или парами строк: «В: вопрос» и «О: ответ».</p>
+        <textarea id="imp-text" class="input" rows="10" placeholder="Можно примерить? — Да, в магазине.&#10;В: Есть рассрочка?&#10;О: Да, Kaspi Red."></textarea>
+        <div id="imp-prev" class="mut"></div>
+        <div class="acts"><button type="button" class="btn" data-act="close">Отмена</button><button type="button" class="btn" data-act="impCheck">Проверить</button>
+          <button type="button" class="btn primary" data-act="impGo">Импортировать</button></div>`),
+      impCheck: async () => {
+        try { const r = await api('POST', '/ai/faq/import', { text: val('#imp-text'), dry_run: true });
+          document.getElementById('imp-prev').innerHTML = `Найдено пар: <b>${r.count}</b>${r.sample.length ? '<br>' + r.sample.map((x) => `• ${esc(x.question)} → ${esc(x.answer)}`).join('<br>') : ''}${r.pii.length ? '<br><b style="color:#B3261E">⚠️ Похоже на номер телефона или ИИН — проверьте текст</b>' : ''}`;
+        } catch (e) { oops(e); }
+      },
+      impGo: async () => { try { const r = await piiSave('POST', '/ai/faq/import', { text: val('#imp-text') }); closeModal(); toast('Импортировано: ' + r.count); reload(); } catch (e) { oops(e); } }
+    });
+    inputs.faqq = (el) => { const q = el.value.trim().toLowerCase(); document.querySelectorAll('.faq-row').forEach((r) => { r.hidden = q && !r.dataset.q.includes(q); }); };
+  }
+  if (tab === 'test') {
+    const row = (t) => `<div class="card" style="display:flex;flex-direction:column;gap:8px;padding:14px">
+        <div class="field"><label for="tq-${t.id}">Вопрос</label><input id="tq-${t.id}" class="input" maxlength="500" value="${esc(t.question)}"></div>
+        <div class="field"><label for="te-${t.id}">Правильный ответ</label><textarea id="te-${t.id}" class="input" rows="2" maxlength="4000">${esc(t.expected)}</textarea></div>
+        <div class="toolbar"><button type="button" class="btn small primary" data-act="saveTest" data-id="${t.id}">Сохранить</button><button type="button" class="btn small danger" data-act="delTest" data-id="${t.id}">Удалить</button></div></div>`;
+    body = `${noKey}<section class="card toolbar" style="justify-content:space-between"><span>Ваши вопросы с правильными ответами. Клиентам ничего не отправляется.</span>
+        <button type="button" class="btn primary" data-act="runTests" ${d.tests.length ? '' : 'disabled'}>▶ Прогнать тест</button></section>
+      <div id="test-res"></div>
+      <section class="card" style="display:flex;flex-direction:column;gap:8px;padding:14px"><b>+ Новый тестовый вопрос</b>
+        <div class="field"><label for="tq-new">Вопрос</label><input id="tq-new" class="input" maxlength="500" placeholder="например: Сколько стоит куртка на 110?"></div>
+        <div class="field"><label for="te-new">Правильный ответ</label><textarea id="te-new" class="input" rows="2" maxlength="4000"></textarea></div>
+        <div><button type="button" class="btn small primary" data-act="saveTest" data-id="">Добавить</button></div></section>
+      ${d.tests.map(row).join('')}`;
+    Object.assign(acts, {
+      saveTest: async (el) => { const id = el.dataset.id, k = id || 'new'; try { await api(id ? 'PUT' : 'POST', id ? '/ai/tests/' + id : '/ai/tests', { question: val('#tq-' + k), expected: val('#te-' + k) }); toast('Сохранено'); reload(); } catch (e) { oops(e); } },
+      delTest: async (el) => { if (!confirm('Удалить этот тестовый вопрос? Он останется в «Истории».')) return; try { await api('DELETE', '/ai/tests/' + el.dataset.id); toast('Удалено'); reload(); } catch (e) { oops(e); } },
+      runTests: async (el) => {
+        el.disabled = true; const box = document.getElementById('test-res'); box.innerHTML = '<p class="mut">ИИ отвечает на вопросы… это займёт до минуты.</p>';
+        try {
+          const r = await api('POST', '/ai/tests/run', {});
+          box.innerHTML = `<section class="card"><h2>Результат: ${r.passed} из ${r.total} верно</h2>
+            <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Вопрос</th><th>Ответ ИИ</th><th>Правильный ответ</th><th>Итог</th></tr></thead><tbody>
+            ${r.results.map((x) => `<tr style="${x.ok ? '' : 'background:#FDECEA'}"><td>${esc(x.question)}</td><td class="msg-text">${esc(x.answer) || '—'}</td><td class="msg-text">${esc(x.expected)}</td>
+              <td>${x.ok ? '<span class="tag role-owner">✅ верно</span>' : `<span class="tag zero">❌ ошибка</span><div class="mut" style="margin-top:4px">${esc(x.why)}</div>`}</td></tr>`).join('')}
+            </tbody></table></div><p class="mut" style="margin:8px 0 0">Расход сегодня: $${r.usage.cost_usd.toFixed(4)} · запросов: ${r.usage.calls}</p></section>`;
+        } catch (e) { box.innerHTML = ''; oops(e); }
+        el.disabled = false;
+      }
+    });
+  }
+  if (tab === 'try') {
+    body = `${noKey}<section class="card" style="display:flex;flex-direction:column;gap:12px">
+        <h2 style="margin:0">Напишите вопрос как клиент</h2>
+        <label for="try-q" class="sr">Вопрос</label><textarea id="try-q" class="input" rows="3" maxlength="2000" placeholder="например: Здравствуйте, сколько стоит зимняя куртка на 110?"></textarea>
+        <div class="toolbar"><button type="button" class="btn primary" data-act="ask">Спросить ИИ</button><span class="mut">Клиентам ничего не отправляется, сделки не создаются.</span></div>
+        <div id="try-a"></div></section>`;
+    acts.ask = async (el) => {
+      el.disabled = true; const box = document.getElementById('try-a'); box.innerHTML = '<p class="mut">ИИ думает…</p>';
+      try { const r = await api('POST', '/ai/try', { question: val('#try-q') });
+        box.innerHTML = `<div class="msg out" style="max-width:100%"><div class="msg-who">Так ответил бы ИИ</div><div class="msg-text">${esc(r.text)}</div></div>
+          <p class="mut" style="margin:6px 0 0">Стоимость ответа: $${r.cost_usd.toFixed(5)} · ${esc(r.model)}</p>`;
+      } catch (e) { box.innerHTML = ''; oops(e); }
+      el.disabled = false;
+    };
+  }
+  if (tab === 'mode') {
+    const m = d.mode, days = String(m.work_days).split(',');
+    const DN = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+    body = `<section class="card" style="display:flex;flex-direction:column;gap:14px">
+        <h2 style="margin:0">ИИ в WhatsApp</h2>${off}
+        <fieldset style="border:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px"><legend class="sr">Режим</legend>
+          ${[['off', 'Выключен'], ['offhours', 'Только вне рабочего времени'], ['always', 'Всегда']].map(([k, n]) => `<label style="display:flex;gap:8px;align-items:center"><input type="radio" name="ai-mode" value="${k}" ${m.mode === k ? 'checked' : ''}> ${n}</label>`).join('')}</fieldset>
+        <div class="grid3">
+          <div class="field"><label for="w-from">Рабочий день с</label><input id="w-from" type="time" class="input" value="${esc(m.work_from)}"></div>
+          <div class="field"><label for="w-to">до</label><input id="w-to" type="time" class="input" value="${esc(m.work_to)}"></div></div>
+        <div class="chips" role="group" aria-label="Рабочие дни">${DN.map((n, i) => `<label class="chip ${days.includes(String(i + 1)) ? 'on' : ''}"><input type="checkbox" class="sr" name="w-day" value="${i + 1}" ${days.includes(String(i + 1)) ? 'checked' : ''} data-ch="wday"> ${n}</label>`).join('')}</div>
+        <div class="grid3">
+          <div class="field"><label for="per-client">Ответов ИИ одному клиенту в день</label><input id="per-client" type="number" min="0" max="100" class="input" value="${m.per_client_daily}"></div>
+          <div class="field"><label for="day-limit">Дневной лимит расходов, $</label><input id="day-limit" type="number" min="0" max="1000" step="0.1" class="input" value="${m.daily_limit_usd}"></div>
+          <div class="field"><label for="ai-model">Модель</label><select id="ai-model" class="input">${Object.entries(d.models).map(([k, n]) => `<option value="${k}" ${m.model === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div></div>
+        <p class="mut" style="margin:0">Расход сегодня: <b>$${d.usage.cost_usd.toFixed(4)}</b> · запросов: ${d.usage.calls}. Лимит действует и на «Тест» с «Проверить сейчас».</p>
+        <div><button type="button" class="btn primary" data-act="saveMode">Сохранить</button></div></section>
+      <section class="card" style="display:flex;flex-direction:column;gap:12px">
+        <h2 style="margin:0">🔑 Ключ Claude API: ${d.key.keyOk ? 'задан ✅' : 'не задан'}</h2>
+        <p class="mut" style="margin:0">Ключ создаётся на console.anthropic.com → API Keys. Хранится зашифрованным, в браузер не возвращается.</p>
+        <div class="field"><label for="ai-key">${d.key.keyOk ? 'Новый ключ (чтобы заменить)' : 'Ключ'}</label><input id="ai-key" type="password" class="input" autocomplete="off" placeholder="sk-ant-…"></div>
+        <div class="toolbar"><button type="button" class="btn primary" data-act="saveKey">Сохранить ключ</button>${d.key.hasKey ? '<button type="button" class="btn danger" data-act="dropKey">Убрать ключ</button>' : ''}</div></section>`;
+    Object.assign(acts, {
+      saveMode: async () => {
+        const mode = (document.querySelector('input[name=ai-mode]:checked') || {}).value;
+        const wd = [...document.querySelectorAll('input[name=w-day]:checked')].map((x) => x.value).join(',');
+        try { await api('PUT', '/ai/mode', { mode, work_from: val('#w-from'), work_to: val('#w-to'), work_days: wd, per_client_daily: Number(val('#per-client')), daily_limit_usd: Number(val('#day-limit')), model: val('#ai-model') }); toast('Сохранено — действует сразу'); reload(); }
+        catch (e) { oops(e); }
+      },
+      saveKey: async () => { const k = val('#ai-key').trim(); if (!k) return toast('Вставьте ключ', true); try { await api('PUT', '/ai/key', { key: k }); toast('Ключ сохранён'); reload(); } catch (e) { oops(e); } },
+      dropKey: async () => { if (!confirm('Убрать ключ Claude API? «Тест» и «Проверить сейчас» перестанут работать.')) return; try { await api('PUT', '/ai/key', { key: '' }); toast('Ключ убран'); reload(); } catch (e) { oops(e); } }
+    });
+    inputs.wday = (el) => el.closest('.chip').classList.toggle('on', el.checked);
+  }
+  if (tab === 'hist') {
+    body = `<p class="mut" style="margin:0">Каждое «Сохранить» — отдельная версия. История только пополняется, удалить её нельзя.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>№</th><th>Когда</th><th>Кто</th><th>Раздел</th><th>Что сделал</th><th></th></tr></thead><tbody>
+      ${d.history.map((h) => `<tr><td class="mut">${h.id}</td><td style="white-space:nowrap">${utcToLocal(h.at)}</td><td>${esc(h.user_name)}</td><td><span class="tag">${esc(h.section_name)}</span></td><td>${esc(h.summary)}</td>
+        <td class="r" style="white-space:nowrap"><button type="button" class="btn small" data-act="hView" data-id="${h.id}">Посмотреть</button>
+          <button type="button" class="btn small" data-act="hBack" data-id="${h.id}">Вернуть эту версию</button></td></tr>`).join('')}</tbody></table></div>`;
+    const viewHtml = (s) => {
+      if (s.instruction !== undefined) return `<div class="msg-text">${esc(s.instruction) || '<span class="mut">пусто</span>'}</div>`;
+      if (s.topics) return s.topics.map((t) => `<div class="kv" style="flex-direction:column;align-items:flex-start"><b>${esc(t.title)}</b><span class="msg-text">${esc(t.body) || '—'}</span></div>`).join('');
+      if (s.faq) return s.faq.map((f) => `<div class="kv" style="flex-direction:column;align-items:flex-start"><b>${esc(f.question)}</b><span class="msg-text">${esc(f.answer)}</span></div>`).join('') || '<p class="mut">пусто</p>';
+      if (s.tests) return s.tests.map((f) => `<div class="kv" style="flex-direction:column;align-items:flex-start"><b>${esc(f.question)}</b><span class="msg-text">${esc(f.expected)}</span></div>`).join('') || '<p class="mut">пусто</p>';
+      if (s.mode) return Object.entries(s.mode).map(([k, v]) => `<div class="kv"><span class="mut">${esc(k)}</span><span>${esc(v)}</span></div>`).join('');
+      return '';
+    };
+    Object.assign(acts, {
+      close: closeModal,
+      hView: async (el) => { try { const h = await api('GET', '/ai/history/' + el.dataset.id);
+        openModal(`<h2>Версия №${h.id} · ${esc(({ instruction: 'Инструкция', topics: 'Знания', faq: 'Частые вопросы', tests: 'Тест', mode: 'Режим и лимиты' })[h.section])}</h2>
+          <p class="mut" style="margin:0">${utcToLocal(h.at)} · ${esc(h.user_name)} · ${esc(h.summary)}</p><div style="max-height:55vh;overflow:auto">${viewHtml(h.snapshot)}</div>
+          <div class="acts"><button type="button" class="btn" data-act="close">Закрыть</button><button type="button" class="btn primary" data-act="hBack" data-id="${h.id}">Вернуть эту версию</button></div>`); } catch (e) { oops(e); } },
+      hBack: async (el) => {
+        const h = d.history.find((x) => x.id === Number(el.dataset.id));
+        if (!confirm(`Вернуть раздел «${h ? h.section_name : ''}» к версии №${el.dataset.id}? Текущее состояние тоже останется в «Истории».`)) return;
+        try { await api('POST', `/ai/history/${el.dataset.id}/restore`, {}); closeModal(); toast('Версия возвращена — действует сразу'); reload(); } catch (e) { oops(e); }
+      }
+    });
+  }
+  shell(route, { title: 'Мозг ИИ', sub: 'Характер, знания и проверка ИИ-помощника. Меняют только руководитель и владелец.', body: head + body });
 }
 
 // ---------- WhatsApp (Evolution API; руководитель и владелец) ----------

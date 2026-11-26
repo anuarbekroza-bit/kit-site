@@ -205,6 +205,39 @@ const MIGRATIONS = [
     ('Адрес', 'Наш магазин: [впишите адрес], г. Астана. Работаем [впишите часы]. Будем рады видеть вас!', 2),
     ('Реквизиты', 'Реквизиты для оплаты: [впишите реквизиты]. После оплаты пришлите, пожалуйста, чек сюда.', 3),
     ('Перезвоню', 'Спасибо за сообщение! Я уточню и перезвоню вам в ближайшее время.', 4);
+  `,
+  // 4 — «Мозг ИИ»: инструкция, знания, частые вопросы, тест, режим и лимиты, история версий (только добавление)
+  `
+  CREATE TABLE ai_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE ai_topics (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')), updated_by TEXT NOT NULL DEFAULT ''
+  );
+  CREATE TABLE ai_faq (
+    id INTEGER PRIMARY KEY, question TEXT NOT NULL, answer TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE ai_tests (
+    id INTEGER PRIMARY KEY, question TEXT NOT NULL, expected TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE ai_history (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL DEFAULT (datetime('now')),
+    user_name TEXT NOT NULL,
+    section TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    snapshot TEXT NOT NULL
+  );
+  CREATE TRIGGER ai_history_no_delete BEFORE DELETE ON ai_history BEGIN SELECT RAISE(ABORT, 'История изменений не удаляется'); END;
+  CREATE TRIGGER ai_history_no_update BEFORE UPDATE ON ai_history BEGIN SELECT RAISE(ABORT, 'История изменений не меняется'); END;
+  CREATE TABLE ai_usage (
+    day TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0
+  );
+  INSERT INTO ai_topics (title, sort, updated_by) VALUES
+    ('Услуги', 1, 'система'), ('Цены', 2, 'система'), ('Сроки и условия', 3, 'система'),
+    ('Адрес и часы', 4, 'система'), ('Чего мы не делаем', 5, 'система'), ('Когда звать менеджера', 6, 'система');
   `
 ];
 

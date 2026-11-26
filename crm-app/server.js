@@ -8,6 +8,7 @@ const { db, tx, migrate, seedDemo, isDemo, DB_PATH } = require('./db');
 const wa = require('./whatsapp');
 const chats = require('./chats');
 const tg = require('./tg');
+const ai = require('./ai');
 
 const PORT = Number(process.env.PORT || 3100);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -19,6 +20,7 @@ const SESSION_DAYS = 14;
 
 migrate();
 if (process.env.CRM_SEED_DEMO !== '0') seedDemo();
+require('./ai').init();
 
 // ---------- помощники ----------
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -72,7 +74,8 @@ const CAN = {
   whatsapp: ['manager', 'owner'],
   chats: ['seller', 'manager', 'owner'],
   chatsAll: ['manager', 'owner'],
-  tgConfig: ['owner']
+  tgConfig: ['owner'],
+  aiBrain: ['manager', 'owner']
 };
 const can = (user, action) => !!user && CAN[action].includes(user.role);
 const need = (user, action) => { if (!can(user, action)) fail(403, 'Нет доступа'); };
@@ -733,6 +736,35 @@ async function api(req, res, url) {
     if (p === '/whatsapp/key' && method === 'PUT') {
       try { const k = await wa.setKey(body.key, user.name); hookUp().then((r) => console.log('WhatsApp:', r)); return send(res, 200, { key: k }); } catch (e) { waFail(e); }
     }
+    fail(404, 'Не найдено');
+  }
+
+  // ---------- «Мозг ИИ» (только руководитель и владелец) ----------
+  if (p === '/ai' || p.startsWith('/ai/')) {
+    need(user, 'aiBrain');
+    const who = user.name;
+    const run = async (fn) => {
+      try { return send(res, 200, await fn()); }
+      catch (e) { if (e.pii) return send(res, 409, { error: e.message, pii: e.pii }); if (e instanceof HttpError) throw e; fail(e.status || 500, e.message); }
+    };
+    if (p === '/ai' && method === 'GET') return send(res, 200, { ...ai.state(), history: ai.history() });
+    if (p === '/ai/instruction' && method === 'PUT') return run(() => ai.saveInstruction(who, body.text));
+    if (p === '/ai/topics' && method === 'POST') return run(() => ai.saveTopic(who, 0, body));
+    if ((m = p.match(/^\/ai\/topics\/(\d+)$/)) && method === 'PUT') return run(() => ai.saveTopic(who, Number(m[1]), body));
+    if ((m = p.match(/^\/ai\/topics\/(\d+)$/)) && method === 'DELETE') return run(() => ai.deleteTopic(who, Number(m[1])));
+    if (p === '/ai/faq' && method === 'POST') return run(() => ai.saveFaq(who, 0, body));
+    if (p === '/ai/faq/import' && method === 'POST') return run(() => ai.importFaq(who, body.text, !!body.dry_run, !!body.confirm_pii));
+    if ((m = p.match(/^\/ai\/faq\/(\d+)$/)) && method === 'PUT') return run(() => ai.saveFaq(who, Number(m[1]), body));
+    if ((m = p.match(/^\/ai\/faq\/(\d+)$/)) && method === 'DELETE') return run(() => ai.deleteFaq(who, Number(m[1])));
+    if (p === '/ai/tests' && method === 'POST') return run(() => ai.saveTest(who, 0, body));
+    if (p === '/ai/tests/run' && method === 'POST') return run(() => ai.runTests());
+    if ((m = p.match(/^\/ai\/tests\/(\d+)$/)) && method === 'PUT') return run(() => ai.saveTest(who, Number(m[1]), body));
+    if ((m = p.match(/^\/ai\/tests\/(\d+)$/)) && method === 'DELETE') return run(() => ai.deleteTest(who, Number(m[1])));
+    if (p === '/ai/try' && method === 'POST') return run(() => ai.answer(body.question));
+    if (p === '/ai/mode' && method === 'PUT') return run(() => ai.saveMode(who, body));
+    if (p === '/ai/key' && method === 'PUT') return run(() => ai.setKey(who, body.key));
+    if ((m = p.match(/^\/ai\/history\/(\d+)$/)) && method === 'GET') return run(() => ai.historyItem(Number(m[1])));
+    if ((m = p.match(/^\/ai\/history\/(\d+)\/restore$/)) && method === 'POST') return run(() => ai.restore(who, Number(m[1])));
     fail(404, 'Не найдено');
   }
 
