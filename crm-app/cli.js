@@ -4,6 +4,7 @@
 //   node cli.js invite <id>      — новая ссылка для пароля сотруднику
 //   node cli.js backup           — копия базы в /var/backups/crm, хранится 14 последних
 //   node cli.js clear-demo       — удалить демо-товары и демо-продажи перед запуском
+//   node cli.js wa-key [--if-empty] — сохранить ключ Evolution API (из stdin, хранится зашифрованным)
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -57,7 +58,13 @@ if (cmd === 'owner') {
     db.prepare("DELETE FROM meta WHERE key = 'demo'").run();
   });
   console.log('Демо-данные удалены. Сотрудники сохранены.');
+} else if (cmd === 'wa-key') {
+  const wa = require('./whatsapp');
+  if (process.argv.includes('--if-empty') && wa.keyState().hasKey) { console.log('Ключ Evolution API уже задан — не трогаю'); process.exit(0); }
+  const key = fs.readFileSync(0, 'utf8').trim();
+  wa.setKey(key, 'сервер').then((k) => { console.log('Ключ Evolution API: ' + (k.keyOk ? 'сохранён (зашифрован)' : 'не сохранён')); process.exit(k.keyOk ? 0 : 1); })
+    .catch((e) => { console.error('Ключ не сохранён: ' + e.message); process.exit(1); });
 } else {
-  console.log('Команды: owner "Имя" | invite <id> | backup | clear-demo');
+  console.log('Команды: owner "Имя" | invite <id> | backup | clear-demo | wa-key');
   process.exit(cmd ? 1 : 0);
 }

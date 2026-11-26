@@ -70,6 +70,7 @@ const NAV = [
   ['klienty', 'Клиенты', null, true],
   ['chaty', 'Чаты и заявки', null, true],
   ['1c', 'Обмен с 1С', 'reportsAll', true],
+  ['whatsapp', 'WhatsApp', 'whatsapp'],
   ['sotrudniki', 'Сотрудники и доступ', 'staff'],
   ['sistema', 'Система', 'system']
 ];
@@ -151,6 +152,7 @@ const commonActs = () => ({
 let lastRoute = '';
 async function render() {
   closeModal();
+  waStop();
   if (location.hash !== lastRoute) { lastRoute = location.hash; window.scrollTo(0, 0); }
   acts = commonActs();
   inputs = {};
@@ -165,7 +167,7 @@ async function render() {
     const item = NAV.find(([r]) => r === route);
     if (!item || !allowed(item[2])) return go(defaultRoute());
     const pages = { kassa: pageKassa, sklad: pageSklad, prihod: pagePrihod, prodazhi: pageProdazhi, otchety: pageOtchety,
-      klienty: pageSoon, chaty: pageSoon, '1c': pageSoon, sotrudniki: pageStaff, sistema: pageSystem };
+      klienty: pageSoon, chaty: pageSoon, '1c': pageSoon, whatsapp: pageWhatsapp, sotrudniki: pageStaff, sistema: pageSystem };
     await pages[route](route);
   } catch (e) {
     if (state.me) oops(e);
@@ -735,6 +737,130 @@ async function pageSystem(route) {
     </div>
     <section class="card"><h2>Резервные копии</h2>${s.backups.map((b) => `<div class="kv"><span>${esc(b)}</span></div>`).join('') || '<p class="empty">Первая копия появится ночью</p>'}</section>`
   });
+}
+
+// ---------- WhatsApp (Evolution API; руководитель и владелец) ----------
+let waTimers = [];
+function waStop() { waTimers.forEach((t) => { clearInterval(t); clearTimeout(t); }); waTimers = []; }
+const waEvery = (fn, ms) => { const t = setInterval(() => { if (!location.hash.startsWith('#/whatsapp')) return waStop(); fn(); }, ms); waTimers.push(t); };
+const isPhone = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') || window.matchMedia('(max-width: 760px)').matches;
+const fmtCode = (c) => { c = String(c || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase(); return c.length === 8 ? c.slice(0, 4) + '-' + c.slice(4) : c; };
+
+async function pageWhatsapp(route) {
+  const d = await api('GET', '/whatsapp');
+  const k = d.key || {};
+  const st = {
+    open: `<span class="pill ok" style="font-size:16px;font-weight:700">🟢 Подключён${d.number ? ' · ' + esc(d.number) : ''}${d.name ? ' · ' + esc(d.name) : ''}</span>`,
+    connecting: '<span class="pill warn" style="font-size:16px;font-weight:700">🟡 Ждёт подключения</span>',
+    nokey: '<span class="pill warn" style="font-size:16px;font-weight:700">⚠️ Не подключён: не задан ключ Evolution API</span>',
+    error: `<span class="pill warn" style="font-size:16px;font-weight:700">⚠️ ${esc(d.error || 'Evolution API не отвечает')}</span>`
+  }[d.state] || '<span class="pill" style="font-size:16px;font-weight:700">⚪ Не подключён</span>';
+  const canConnect = d.state !== 'open' && d.state !== 'nokey' && d.state !== 'error';
+  shell(route, {
+    title: 'WhatsApp',
+    sub: 'Номер WhatsApp проекта подключается к вашему серверу. В телефоне, в «Связанных устройствах», сервер виден как «Кит».',
+    body: `<section class="card" style="display:flex;flex-direction:column;gap:14px">
+        <h2 style="margin:0">Статус</h2>
+        <div>${st}</div>
+        ${d.state === 'open' ? '<p class="mut" style="margin:0;font-size:14px">Сервер не помечает сообщения прочитанными, не держит номер всё время «в сети», не загружает старую историю и не трогает группы.</p>' : ''}
+        <div class="toolbar">
+          ${d.state === 'open' ? '<button type="button" class="btn danger" data-act="waOff">Отключить</button>' : ''}
+          ${canConnect ? '<button type="button" class="btn primary" data-act="waOn">Подключить</button>' : ''}
+          <button type="button" class="btn" data-act="waCheck">🔄 Проверить</button>
+        </div>
+        <div id="wa-box" style="display:flex;flex-direction:column;gap:12px"></div>
+      </section>
+      <details class="card">
+        <summary style="cursor:pointer;font-weight:700">🔑 Ключ Evolution API: ${k.keyOk ? 'задан ✅' : k.hasKey ? 'сохранён, но не читается ⚠️' : 'не задан'}</summary>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:12px">
+          <p class="mut" style="margin:0;font-size:14px">Ключ хранится в базе зашифрованным и в браузер не передаётся. Обычно его вписывают на сервере — сюда нужно только для замены.</p>
+          ${k.secret ? '' : '<p class="note">На сервере не задан мастер-ключ CRM_SECRET_KEY — ключ сохранить нельзя.</p>'}
+          <div class="field"><label for="wa-key">Новый ключ</label><input id="wa-key" type="password" class="input" autocomplete="off" placeholder="${k.keyOk ? 'Ключ задан. Вставьте новый, чтобы заменить' : 'Ключ Evolution API'}"></div>
+          <div><button type="button" class="btn" data-act="waKey">Сохранить ключ</button></div>
+        </div>
+      </details>
+      <p class="mut" style="margin:0">⚙️ Работает на Evolution API${d.version ? ' ' + esc(d.version) : ''} — на вашем сервере, из интернета закрыт.</p>`
+  });
+  const box = () => document.getElementById('wa-box');
+  const watch = () => waEvery(async () => {
+    try { const s = await api('GET', '/whatsapp'); if (s.state === 'open') { waStop(); toast('WhatsApp подключён ✅'); render(); } } catch { /* следующая попытка */ }
+  }, 3000);
+  const showQr = (refresh) => {
+    waStop();
+    let shown = 0;
+    box().innerHTML = `<ol style="margin:0;padding-left:20px;line-height:1.7">
+        <li>Откройте WhatsApp на телефоне проекта.</li>
+        <li>Настройки (или ⋮) → «Связанные устройства» → «Привязка устройства».</li>
+        <li>Наведите камеру на этот QR.</li></ol>
+      <img id="wa-qr" alt="QR для подключения WhatsApp" style="width:280px;max-width:100%;height:auto;border:1px solid #E3E6EA;border-radius:12px;background:#fff;padding:8px;display:none">
+      <p id="wa-info" class="mut" style="margin:0;font-size:14px">Готовлю QR…</p>
+      <div class="toolbar"><button type="button" class="btn" data-act="waRefresh">🔄 Обновить QR</button>
+        <button type="button" class="btn" data-act="waCode">📱 Админка открыта на телефоне проекта? Код привязки</button></div>`;
+    const getQr = async (isRefresh) => {
+      const info = document.getElementById('wa-info'), img = document.getElementById('wa-qr');
+      if (!info) return;
+      info.textContent = 'Готовлю QR…';
+      try {
+        const r = await api('POST', '/whatsapp/connect', { refresh: !!isRefresh });
+        if (r.state === 'open') { waStop(); return render(); }
+        img.src = r.qr; img.style.display = 'block'; img.style.opacity = '1'; shown++;
+        info.textContent = 'QR обновляется сам каждые 25 секунд.';
+      } catch (e) { info.textContent = e.message; }
+    };
+    acts.waRefresh = () => { shown = 0; getQr(true); };
+    getQr(refresh);
+    watch();
+    waEvery(() => {
+      const info = document.getElementById('wa-info'), img = document.getElementById('wa-qr');
+      if (shown >= 5) { if (info) info.textContent = 'QR устарел. Нажмите «Обновить QR», когда будете готовы.'; if (img) img.style.opacity = '.25'; return; }
+      getQr(false);
+    }, 25000);
+  };
+  const showCode = () => {
+    waStop();
+    box().innerHTML = `<ol style="margin:0;padding-left:20px;line-height:1.7">
+        <li>Введите номер WhatsApp проекта и нажмите «Получить код».</li>
+        <li>В WhatsApp: Настройки → «Связанные устройства» → «Привязка устройства» → «Привязать по номеру телефона».</li>
+        <li>Введите код, который появится здесь.</li></ol>
+      <div class="field" style="max-width:280px"><label for="wa-num">Номер WhatsApp проекта</label><input id="wa-num" type="tel" inputmode="tel" class="input" placeholder="+7 701 123 45 67" data-enter="waGetCode"></div>
+      <div class="toolbar"><button type="button" class="btn primary" data-act="waGetCode">Получить код</button><button type="button" class="btn" data-act="waQr">Показать QR</button></div>
+      <div id="wa-code" style="font-size:34px;font-weight:800;letter-spacing:4px"></div>
+      <p id="wa-info" class="mut" style="margin:0;font-size:14px"></p>`;
+  };
+  Object.assign(acts, {
+    waCheck: () => render(),
+    waOn: () => (isPhone() ? showCode() : showQr(false)),
+    waQr: () => showQr(false),
+    waCode: () => showCode(),
+    waGetCode: async (el) => {
+      const info = document.getElementById('wa-info');
+      if (!val('#wa-num').trim()) { info.textContent = 'Введите номер WhatsApp проекта'; return; }
+      info.textContent = 'Получаю код…'; el.disabled = true;
+      try {
+        const r = await api('POST', '/whatsapp/connect', { number: val('#wa-num') });
+        if (r.state === 'open') { waStop(); return render(); }
+        document.getElementById('wa-code').textContent = fmtCode(r.pairingCode);
+        info.textContent = 'Введите этот код в WhatsApp. Код действует около минуты — если не успели, нажмите «Получить код» ещё раз.';
+        waStop(); watch();
+      } catch (e) { info.textContent = e.message; }
+      el.disabled = false;
+    },
+    waOff: () => openModal(`<h2>Отвязать номер WhatsApp?</h2>
+      <p style="margin:0">Номер перестанет работать через сервер. Данные CRM не удаляются. Подключить снова можно по QR.</p>
+      <div class="acts"><button type="button" class="btn" data-act="close">Отмена</button>
+        <button type="button" class="btn primary" style="background:#B3261E;border-color:#B3261E" data-act="waOffGo">Отключить</button></div>`),
+    close: closeModal,
+    waOffGo: async (el) => {
+      el.disabled = true;
+      try { await api('POST', '/whatsapp/logout', {}); closeModal(); toast('Номер отвязан'); render(); } catch (e) { el.disabled = false; oops(e); }
+    },
+    waKey: async () => {
+      const key = val('#wa-key').trim();
+      if (!key) return toast('Вставьте ключ', true);
+      try { await api('PUT', '/whatsapp/key', { key }); toast('Ключ сохранён'); render(); } catch (e) { oops(e); }
+    }
+  });
+  if (d.state === 'connecting') (isPhone() ? showCode() : showQr(false));
 }
 
 // ---------- следующие этапы ----------

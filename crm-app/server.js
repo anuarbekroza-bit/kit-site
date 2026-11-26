@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { db, tx, migrate, seedDemo, isDemo, DB_PATH } = require('./db');
+const wa = require('./whatsapp');
 
 const PORT = Number(process.env.PORT || 3100);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -65,7 +66,8 @@ const CAN = {
   bigDiscount: ['manager', 'owner'],
   refundAny: ['manager', 'owner'],
   staff: ['owner'],
-  system: ['owner', 'dev']
+  system: ['owner', 'dev'],
+  whatsapp: ['manager', 'owner']
 };
 const can = (user, action) => !!user && CAN[action].includes(user.role);
 const need = (user, action) => { if (!can(user, action)) fail(403, 'Нет доступа'); };
@@ -543,6 +545,26 @@ async function api(req, res, url) {
   if (p === '/users' && method === 'POST') return send(res, 200, saveUser(user, body));
   if ((m = p.match(/^\/users\/(\d+)$/)) && method === 'PUT') return send(res, 200, saveUser(user, body, Number(m[1])));
 
+  // ---------- WhatsApp через Evolution API (руководитель и владелец) ----------
+  if (p.startsWith('/whatsapp')) {
+    need(user, 'whatsapp');
+    const waFail = (e) => fail(e.code && e.code >= 400 && e.code < 600 ? e.code : 500, e.message);
+    if (p === '/whatsapp' && method === 'GET') {
+      try { return send(res, 200, await wa.status()); }
+      catch (e) { return send(res, 200, { state: 'error', error: e.message, engine: 'Evolution API', key: wa.keyState() }); }
+    }
+    if (p === '/whatsapp/connect' && method === 'POST') {
+      try { return send(res, 200, await wa.connect({ number: body.number, refresh: !!body.refresh })); } catch (e) { waFail(e); }
+    }
+    if (p === '/whatsapp/logout' && method === 'POST') {
+      try { await wa.logout(user.name); return send(res, 200, { ok: true }); } catch (e) { waFail(e); }
+    }
+    if (p === '/whatsapp/key' && method === 'PUT') {
+      try { return send(res, 200, { key: await wa.setKey(body.key, user.name) }); } catch (e) { waFail(e); }
+    }
+    fail(404, 'Не найдено');
+  }
+
   if (p === '/system' && method === 'GET') {
     need(user, 'system');
     const size = fs.statSync(DB_PATH).size;
@@ -574,4 +596,4 @@ setInterval(() => {
   db.prepare("DELETE FROM invites WHERE expires_at < datetime('now', '-7 days')").run();
 }, 3600e3).unref();
 
-server.listen(PORT, HOST, () => console.log(`CRM «Кит» ${VERSION} слушает ${HOST}:${PORT}`));
+server.listen(PORT, HOST, () => console.log(`CRM «Кит» ${VERSION} слушает ${HOST}:${PORT}; WhatsApp: ключ ${wa.keyState().keyOk ? 'задан' : 'не задан'}`));

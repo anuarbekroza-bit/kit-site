@@ -1,5 +1,6 @@
 'use strict';
-// WhatsApp проекта через Evolution API на этом же сервере.
+// WhatsApp проекта через Evolution API: здесь — только наблюдение и уведомления в бот сервера.
+// Раздел для подключения номера (QR, код, отключение) — в CRM: crm-app/whatsapp.js.
 //  • Evolution доступен только изнутри сервера (http://127.0.0.1:8080), из интернета закрыт.
 //  • Ключ Evolution API хранится в базе зашифрованным (AES-256-GCM). Мастер-ключ — KIT_SECRET_KEY
 //    в /etc/kit/kit.env (64 hex-символа, файл читает только root). В браузер ключ не уходит —
@@ -187,7 +188,7 @@ async function tick() {
     if (downStrikes < 2) return;
     downStrikes = 0;
     store.log.add('сервер', 'WhatsApp отключился');
-    if (notifier) await notifier('📴 <b>WhatsApp «Кит» отключился.</b>\nЗайдите в админку → «💬 WhatsApp» и подключите номер заново по QR.').catch(() => {});
+    if (notifier) await notifier('📴 <b>WhatsApp «Кит» отключился.</b>\nЗайдите в CRM (crm.r-agent.kz) → «WhatsApp» и подключите номер заново по QR.').catch(() => {});
   }
   if (state !== last) store.meta.set('wa_last_state', state);
   last = state;
