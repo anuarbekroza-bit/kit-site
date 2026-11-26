@@ -145,6 +145,22 @@ async function notifyDeal(dealId) {
   }
   return n;
 }
+// ИИ позвал менеджера: имя и ссылка, без номера и текста; «Взял», если чат ещё ничей
+async function notifyHandoff(dealId) {
+  if (status !== 'ok') return 0;
+  const d = db.prepare('SELECT d.id, d.client_id, d.assigned_to, c.name FROM deals d JOIN clients c ON c.id = d.client_id WHERE d.id = ?').get(dealId);
+  if (!d) return 0;
+  let n = 0;
+  for (const r of recipients()) {
+    try {
+      const msg = await say(r.chat_id, `🙋 <b>ИИ позвал менеджера</b>\n${esc(d.name || 'Без имени')} · сделка №${d.id}\n<a href="${PUBLIC_URL}/#/chats/${d.client_id}">Открыть чат</a>`,
+        d.assigned_to ? undefined : { inline_keyboard: [[{ text: '✋ Взял', callback_data: 'take:' + d.id }]] });
+      if (!d.assigned_to) db.prepare('INSERT OR REPLACE INTO tg_sent (deal_id, chat_id, message_id) VALUES (?, ?, ?)').run(d.id, r.chat_id, msg.message_id);
+      n++;
+    } catch (e) { if (e.tg && e.tg.error_code === 403) db.prepare('DELETE FROM tg_links WHERE chat_id = ?').run(r.chat_id); }
+  }
+  return n;
+}
 async function notifySummary(count) {
   if (status !== 'ok') return 0;
   let n = 0;
@@ -155,4 +171,4 @@ async function notifySummary(count) {
   return n;
 }
 
-module.exports = { start, configure, info, connectLink, myLinks, unlinkUser, notifyDeal, notifySummary, markTaken };
+module.exports = { start, configure, info, connectLink, myLinks, unlinkUser, notifyDeal, notifySummary, notifyHandoff, markTaken };

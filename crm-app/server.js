@@ -9,6 +9,7 @@ const wa = require('./whatsapp');
 const chats = require('./chats');
 const tg = require('./tg');
 const ai = require('./ai');
+const responder = require('./responder');
 
 const PORT = Number(process.env.PORT || 3100);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -424,10 +425,10 @@ function listDeals(user, tab) {
   }[tab] || 'd.is_open = 1 AND d.assigned_to IS NULL';
   if (tab === 'all' && !all) fail(403, 'Нет доступа');
   const args = where.includes('?') ? [user.id] : [];
-  const rows = db.prepare(`SELECT d.id, d.stage, d.is_open, d.assigned_to, u.name AS taker, c.name AS client, c.do_not_contact, d.next_step, d.next_step_at,
+  const rows = db.prepare(`SELECT d.id, d.stage, d.is_open, d.assigned_to, u.name AS taker, c.name AS client, c.do_not_contact, d.next_step, d.next_step_at, d.needs_manager,
       ${all ? 'c.review_note' : 'NULL AS review_note'}, d.last_at, d.first_in_at, d.first_reply_at,
       (SELECT CASE WHEN m.kind = 'text' THEN substr(m.text, 1, 90) ELSE m.kind END FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_text,
-      (SELECT m.direction FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_dir
+      (SELECT CASE WHEN m.ai = 1 THEN 'ai' ELSE m.direction END FROM wa_messages m WHERE m.client_id = d.client_id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS last_dir
     FROM deals d JOIN clients c ON c.id = d.client_id LEFT JOIN users u ON u.id = d.assigned_to
     WHERE ${where} ORDER BY d.last_at DESC LIMIT 300`).all(...args);
   const counts = {
@@ -446,13 +447,13 @@ function dealView(user, id) {
   const all = can(user, 'chatsAll');
   const d = loadDeal(user, id);
   const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(d.client_id);
-  const msgs = db.prepare(`SELECT m.id, m.direction, m.source, m.kind, m.text, m.media_status, m.media_mime, m.media_seconds, m.status, m.error, m.ts, u.name AS author
+  const msgs = db.prepare(`SELECT m.id, m.direction, m.source, m.ai, m.kind, m.text, m.media_status, m.media_mime, m.media_seconds, m.status, m.error, m.ts, u.name AS author
     FROM wa_messages m LEFT JOIN users u ON u.id = m.author_id WHERE m.client_id = ? ORDER BY m.ts DESC, m.id DESC LIMIT 500`).all(c.id).reverse();
   const hasIn = msgs.some((x) => x.direction === 'in') || !!db.prepare("SELECT 1 FROM wa_messages WHERE client_id = ? AND direction = 'in'").get(c.id);
   const write = chats.canWrite(user, d, all);
   return {
     deal: { id: d.id, stage: d.stage, is_open: !!d.is_open, assigned_to: d.assigned_to, taker: d.taker, source: d.source, created_at: d.created_at,
-      first_in_at: d.first_in_at, first_reply_at: d.first_reply_at, next_step: d.next_step || '', next_step_at: d.next_step_at || '',
+      first_in_at: d.first_in_at, first_reply_at: d.first_reply_at, next_step: d.next_step || '', next_step_at: d.next_step_at || '', needs_manager: !!d.needs_manager,
       first_reply_min: d.first_in_at && d.first_reply_at ? Math.max(0, Math.round((d.first_reply_at - d.first_in_at) / 60)) : null },
     client: { id: c.id, name: c.name, phone: c.phone, lid_only: !c.phone, do_not_contact: !!c.do_not_contact, review_note: all ? c.review_note : null },
     messages: msgs.map((x) => ({ ...x, media_url: x.media_status === 'ok' ? '/api/media/' + x.id : null })),
@@ -515,8 +516,8 @@ function chatVisible(user, row, all) { return all || (row.deal_id != null && (ro
 function listChats(user, tab, q) {
   const all = can(user, 'chatsAll');
   const rows = db.prepare(`SELECT c.id AS client_id, c.name, c.do_not_contact, ${all ? 'c.review_note' : 'NULL AS review_note'},
-      d.id AS deal_id, d.stage, d.is_open, d.assigned_to, u.name AS taker,
-      lm.id AS last_id, lm.kind AS last_kind, substr(lm.text, 1, 90) AS last_text, lm.direction AS last_dir, lm.ts AS last_ts,
+      d.id AS deal_id, d.stage, d.is_open, d.assigned_to, u.name AS taker, d.needs_manager,
+      lm.id AS last_id, lm.kind AS last_kind, substr(lm.text, 1, 90) AS last_text, CASE WHEN lm.ai = 1 THEN 'ai' ELSE lm.direction END AS last_dir, lm.ts AS last_ts,
       (SELECT COUNT(*) FROM wa_messages m WHERE m.client_id = c.id AND m.direction = 'in' AND m.id > COALESCE(r.last_read_id, 0)) AS unread
     FROM clients c
     LEFT JOIN deals d ON d.id = ${CUR_DEAL}
@@ -548,7 +549,7 @@ function chatView(user, clientId) {
   if (r.deal_id) return { ...dealView(user, r.deal_id), client_id: r.client_id };
   // клиент без сделки (например, старая история) — только руководителю, только чтение
   const c = db.prepare('SELECT * FROM clients WHERE id = ?').get(clientId);
-  const msgs = db.prepare(`SELECT m.id, m.direction, m.source, m.kind, m.text, m.media_status, m.media_mime, m.media_seconds, m.status, m.error, m.ts, u.name AS author
+  const msgs = db.prepare(`SELECT m.id, m.direction, m.source, m.ai, m.kind, m.text, m.media_status, m.media_mime, m.media_seconds, m.status, m.error, m.ts, u.name AS author
     FROM wa_messages m LEFT JOIN users u ON u.id = m.author_id WHERE m.client_id = ? ORDER BY m.ts DESC, m.id DESC LIMIT 500`).all(c.id).reverse();
   return { client_id: c.id, deal: null, client: { id: c.id, name: c.name, phone: c.phone, lid_only: !c.phone, do_not_contact: !!c.do_not_contact, review_note: c.review_note },
     messages: msgs.map((x) => ({ ...x, media_url: x.media_status === 'ok' ? '/api/media/' + x.id : null })),
@@ -787,6 +788,7 @@ async function api(req, res, url) {
   if ((m = p.match(/^\/deals\/(\d+)\/take$/)) && method === 'POST') {
     need(user, 'chats');
     const r = wrap(() => chats.take(user, Number(m[1])));
+    db.prepare('UPDATE deals SET needs_manager = 0 WHERE id = ? AND assigned_to = ?').run(Number(m[1]), user.id);
     tg.markTaken(Number(m[1])).catch(() => {});
     return send(res, 200, r);
   }
@@ -844,6 +846,7 @@ setInterval(() => {
   db.prepare("DELETE FROM invites WHERE expires_at < datetime('now', '-7 days')").run();
 }, 3600e3).unref();
 
+responder.setNotifier((id) => tg.notifyHandoff(id).catch((e) => console.error('tg:', e.message)));
 chats.setNotifier({ deal: (id) => tg.notifyDeal(id).catch((e) => console.error('tg:', e.message)), summary: (n) => tg.notifySummary(n).catch(() => {}) });
 async function hookUp() {
   const secret = process.env.CRM_WA_HOOK_SECRET || '';

@@ -12,6 +12,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { db, tx, DATA_DIR } = require('./db');
 const wa = require('./whatsapp');
+const responder = require('./responder');
 
 const PUBLIC_URL = process.env.PUBLIC_URL || 'https://crm.r-agent.kz';
 const HOOK_SECRET = String(process.env.CRM_WA_HOOK_SECRET || '');
@@ -133,9 +134,11 @@ function ingest(rec, mode) {
       db.prepare('UPDATE deals SET last_at = MAX(COALESCE(last_at, 0), ?) WHERE id = ?').run(p.ts, deal.id);
     }
     if (p.ts > Number(meta.get('wa_last_ts') || 0)) meta.set('wa_last_ts', p.ts);
-    return { id: Number(ins.lastInsertRowid), dealId: deal ? deal.id : null, created, media: !!p.media && !tooBig };
+    return { id: Number(ins.lastInsertRowid), dealId: deal ? deal.id : null, clientId: client.id, created, media: !!p.media && !tooBig };
   });
   if (out.media) queueMedia();
+  // ИИ-ответчик: только на свежие сообщения клиента (не на историю и не на догрузку после простоя)
+  if (out.id && !p.fromMe && out.dealId && mode === 'live' && age <= LIVE_SEC) responder.schedule(out.clientId);
   if (out.created && notifier) {
     if (mode === 'live' && age <= LIVE_SEC) notifier.deal(out.dealId);
     else batchAdd(out.dealId);
@@ -295,6 +298,7 @@ async function reply(user, dealId, text, all) {
       // вебхук мог прийти раньше ответа Evolution — отметим, что это ответ из CRM
       if (!ins.changes) db.prepare("UPDATE wa_messages SET source = 'crm', author_id = ?, deal_id = COALESCE(deal_id, ?) WHERE wa_id = ?").run(user.id, deal.id, r.id);
       if (deal.first_in_at && !deal.first_reply_at) db.prepare('UPDATE deals SET first_reply_at = ? WHERE id = ?').run(r.ts, deal.id);
+      db.prepare('UPDATE deals SET needs_manager = 0 WHERE id = ?').run(deal.id);
       db.prepare('UPDATE deals SET last_at = MAX(COALESCE(last_at, 0), ?) WHERE id = ?').run(r.ts, deal.id);
     });
     return { ok: true };

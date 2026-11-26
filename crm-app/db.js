@@ -238,6 +238,12 @@ const MIGRATIONS = [
   INSERT INTO ai_topics (title, sort, updated_by) VALUES
     ('Услуги', 1, 'система'), ('Цены', 2, 'система'), ('Сроки и условия', 3, 'система'),
     ('Адрес и часы', 4, 'система'), ('Чего мы не делаем', 5, 'система'), ('Когда звать менеджера', 6, 'система');
+  `,
+  // 5 — ИИ-ответчик в WhatsApp: пометка ответов ИИ и «нужен менеджер»
+  `
+  ALTER TABLE wa_messages ADD COLUMN ai INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE deals ADD COLUMN needs_manager INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX idx_wa_ai ON wa_messages(client_id, ai, ts);
   `
 ];
 

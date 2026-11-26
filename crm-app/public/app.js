@@ -781,9 +781,9 @@ async function pageChaty(route, rest) {
   const [d, tgHtml] = await Promise.all([api('GET', '/deals?tab=' + state.chatTab), tgBlock()]);
   const tabs = [['funnel', 'Воронка'], ['free', `Ничьи · ${d.counts.free}`], ['mine', `Мои · ${d.counts.mine}`]].concat(d.all ? [['all', 'Все открытые']] : [], [['closed', 'Закрытые']]);
   const rows = d.deals.map((x) => `<tr style="cursor:pointer" data-act="open" data-id="${x.id}">
-      <td><div class="b">${esc(x.client || 'Без имени')}${x.review_note ? ' <span class="tag few" title="Проверьте: возможно, это тот же клиент">⚠️ проверить</span>' : ''}${x.do_not_contact ? ' <span class="tag zero">не писать</span>' : ''}</div>
+      <td><div class="b">${esc(x.client || 'Без имени')}${x.needs_manager ? ' <span class="tag zero">🙋 нужен менеджер</span>' : ''}${x.review_note ? ' <span class="tag few" title="Проверьте: возможно, это тот же клиент">⚠️ проверить</span>' : ''}${x.do_not_contact ? ' <span class="tag zero">не писать</span>' : ''}</div>
         <div class="mut">№${x.id} · WhatsApp</div></td>
-      <td style="max-width:420px"><span class="mut" style="font-size:13px">${x.last_dir === 'out' ? 'Вы: ' : ''}</span>${esc(KIND[x.last_text] || x.last_text || '')}</td>
+      <td style="max-width:420px"><span class="mut" style="font-size:13px">${x.last_dir === 'out' ? 'Вы: ' : x.last_dir === 'ai' ? '🤖 ИИ: ' : ''}</span>${esc(KIND[x.last_text] || x.last_text || '')}</td>
       <td><span class="tag ${STAGE_TAG[x.stage]}">${esc(d.stages[x.stage])}</span></td>
       <td>${x.taker ? esc(x.taker) : '<span class="tag few">ничья</span>'}</td>
       <td class="r mut" style="font-size:13px">${fmtTs(x.last_at)}</td></tr>`).join('');
@@ -814,7 +814,7 @@ async function pageChaty(route, rest) {
 }
 
 function msgHtml(x) {
-  const who = x.direction === 'in' ? 'Клиент' : x.source === 'crm' ? 'CRM' + (x.author ? ' · ' + esc(x.author) : '') : 'С телефона проекта';
+  const who = x.direction === 'in' ? 'Клиент' : x.ai ? '🤖 ИИ' : x.source === 'crm' ? 'CRM' + (x.author ? ' · ' + esc(x.author) : '') : 'С телефона проекта';
   const wait = { pending: '⏳ Файл загружается…', too_big: 'Файл больше 16 МБ — откройте его в телефоне', failed: 'Не удалось получить файл — откройте его в телефоне' }[x.media_status];
   let media = '';
   if (x.kind !== 'text' && x.kind !== 'other') {
@@ -826,7 +826,7 @@ function msgHtml(x) {
   }
   const text = x.text ? `<div class="msg-text">${esc(x.text)}</div>` : '';
   const err = x.status === 'failed' ? `<div style="color:#B3261E;font-weight:600;font-size:13px">❌ Не отправлено${x.error ? ': ' + esc(x.error) : ''}</div>` : '';
-  return `<div class="msg ${x.direction}${x.status === 'failed' ? ' failed' : ''}"><div class="msg-who">${who} · ${fmtTs(x.ts)}</div>${media}${text}${err}</div>`;
+  return `<div class="msg ${x.direction}${x.ai ? ' ai' : ''}${x.status === 'failed' ? ' failed' : ''}"><div class="msg-who">${who} · ${fmtTs(x.ts)}</div>${media}${text}${err}</div>`;
 }
 
 async function pageDeal(route, id) {
@@ -837,6 +837,7 @@ async function pageDeal(route, id) {
     const fr = d.first_reply_min != null ? `через <b>${d.first_reply_min} мин</b>`
       : d.first_in_at ? `<span style="color:#B3261E">ещё не ответили (ждёт ${Math.max(0, Math.round((Date.now() / 1000 - d.first_in_at) / 60))} мин)</span>` : '—';
     return `<h2>Сделка №${d.id}</h2>
+      ${d.needs_manager ? '<p class="note">🙋 ИИ позвал менеджера — клиенту нужен живой ответ.</p>' : ''}
       ${c.review_note ? `<p class="note">⚠️ ${esc(c.review_note)}<br><button type="button" class="btn small" style="margin-top:8px" data-act="reviewed">Проверено</button></p>` : ''}
       <div class="kv"><span class="mut">Телефон</span><span>${c.phone ? esc(c.phone) : '<span class="mut">скрыт — клиент пишет через WhatsApp-ID</span>'}</span></div>
       <div class="kv"><span class="mut">Источник</span><span>WhatsApp</span></div>
@@ -951,11 +952,11 @@ async function pageChats(route, rest) {
     if (!box) return;
     box.innerHTML = d.chats.map((c) => `<a role="listitem" href="#/chats/${c.client_id}" class="mess-item ${c.client_id === openId ? 'on' : ''} ${c.unread ? 'unread' : ''}">
         <div class="mi-top"><b class="mi-name">${esc(c.name || 'Без имени')}</b><span class="mut">${fmtTs(c.last_ts)}</span></div>
-        <div class="mi-bot"><span class="mi-text">${c.last_dir === 'out' ? '<span class="mut">Вы: </span>' : ''}${esc(KIND[c.last_kind] && c.last_kind !== 'text' ? KIND[c.last_kind] : (c.last_text || ''))}</span>
+        <div class="mi-bot"><span class="mi-text">${c.last_dir === 'out' ? '<span class="mut">Вы: </span>' : c.last_dir === 'ai' ? '<span class="mut">🤖 ИИ: </span>' : ''}${esc(KIND[c.last_kind] && c.last_kind !== 'text' ? KIND[c.last_kind] : (c.last_text || ''))}</span>
           ${c.unread ? `<span class="badge" aria-label="Непрочитанных: ${c.unread}">${c.unread}</span>` : ''}</div>
         <div class="mi-tags">${c.deal_id ? `<span class="tag ${STAGE_TAG[c.stage]}">${esc(d.stages[c.stage])}</span>` : '<span class="tag">без сделки</span>'}
           ${c.deal_id && !c.assigned_to && c.is_open ? '<span class="tag few">ничья</span>' : c.taker ? `<span class="mut">${esc(c.taker)}</span>` : ''}
-          ${c.do_not_contact ? '<span class="tag zero">не писать</span>' : ''}${c.review_note ? '<span class="tag few">⚠️</span>' : ''}</div></a>`).join('')
+          ${c.needs_manager ? '<span class="tag zero">🙋 нужен менеджер</span>' : ''}${c.do_not_contact ? '<span class="tag zero">не писать</span>' : ''}${c.review_note ? '<span class="tag few">⚠️</span>' : ''}</div></a>`).join('')
       || `<p class="empty">${S.q ? 'Никого не нашли' : 'Чатов пока нет'}</p>`;
     document.title = (d.counts.unread ? `(${d.counts.unread}) ` : '') + 'Чаты · Кит';
   };
@@ -1012,6 +1013,7 @@ async function pageChats(route, rest) {
       ${c.review_note ? `<p class="note">⚠️ ${esc(c.review_note)}</p>` : ''}
       <div class="kv"><span class="mut">Телефон</span><span>${c.phone ? esc(c.phone) : '<span class="mut">скрыт</span>'}</span></div>
       <div class="kv"><span class="mut">Первый ответ</span><span>${fr}</span></div>
+      ${dl.needs_manager ? '<p class="note">🙋 ИИ позвал менеджера — клиенту нужен живой ответ.</p>' : ''}
       <div class="kv"><span class="mut">Ответственный</span><span>${dl.taker ? esc(dl.taker) : '<span class="tag few">ничья</span>'}</span></div>
       ${chat.can.take ? '<button type="button" class="btn go" data-act="take">✋ Взял</button>' : ''}
       <div class="field"><label for="m-stage">Этап</label><select id="m-stage" class="input" data-ch="mstage" ${w ? '' : 'disabled'}>
@@ -1125,7 +1127,7 @@ async function pageBrain(route, rest) {
   const d = await api('GET', '/ai');
   const head = `<div class="seg brain-tabs" role="tablist" aria-label="Разделы">${BRAIN_TABS.map(([k, n]) => `<a role="tab" href="#/brain/${k}" class="${tab === k ? 'on' : ''}" aria-selected="${tab === k}">${n}</a>`).join('')}</div>`;
   const noKey = !d.key.keyOk ? '<p class="note">Ключ Claude API ещё не задан — вставьте его во вкладке «Режим и лимиты». Без ключа «Тест» и «Проверить сейчас» не работают, всё остальное сохраняется.</p>' : '';
-  const off = '<p class="mut" style="margin:0">ИИ-ответчика в WhatsApp пока нет — раздел хранит настройки. Когда ответчик появится, он сразу возьмёт инструкцию и знания отсюда.</p>';
+  const off = '<p class="mut" style="margin:0">ИИ отвечает клиентам в WhatsApp по этим настройкам: ждёт 20 секунд (если клиент пишет несколько сообщений подряд — отвечает один раз), молчит, если чат взял менеджер или менеджер отвечал последние 30 минут. Ответы видны в «Чатах» с пометкой «🤖 ИИ».</p>';
   let body = '';
   const reload = () => render();
   if (tab === 'instr') {

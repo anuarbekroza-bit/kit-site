@@ -331,9 +331,9 @@ function state() {
     tests: db.prepare('SELECT id, question, expected, updated_at FROM ai_tests ORDER BY id').all(),
     mode: { mode: s.mode, work_from: s.work_from, work_to: s.work_to, work_days: s.work_days, per_client_daily: Number(s.per_client_daily), daily_limit_usd: Number(s.daily_limit_usd), model: s.model },
     models: Object.fromEntries(Object.entries(MODELS).map(([k, v]) => [k, v.name])),
-    key: keyState(), usage: usageToday(), responder: false,
+    key: keyState(), usage: usageToday(), responder: true,
   };
 }
 
 module.exports = { init, state, saveInstruction, saveTopic, deleteTopic, saveFaq, deleteFaq, importFaq, saveTest, deleteTest, saveMode, restore, history, historyItem,
-  setKey, answer, runTests, systemPrompt, getSettings, findPII, parseFaq, SECTIONS, SYSTEM_RULES };
+  setKey, answer, runTests, systemPrompt, getSettings, callClaude, keyState, findPII, parseFaq, SECTIONS, SYSTEM_RULES };
