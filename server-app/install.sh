@@ -191,8 +191,10 @@ limit_req_zone $binary_remote_addr zone=kit_order:10m rate=6r/m;   # форма 
 limit_req_zone $binary_remote_addr zone=kit_login:10m rate=10r/m;  # страницы входа и кода — админка
 limit_req_zone $binary_remote_addr zone=crm_login:10m rate=10r/m;  # страницы входа и кода — CRM
 limit_req_status 429;
-limit_req_log_level warn;
+limit_req_log_level error;  # отказы видны в error.log — по ним работает fail2ban
 LIMITS
+# nginx не сообщает свою версию
+sed -i 's/^\t# server_tokens off;/\tserver_tokens off;/' /etc/nginx/nginx.conf
 SEC='add_header Strict-Transport-Security "max-age=31536000" always; add_header X-Frame-Options "DENY" always;'
 SITE_CSP="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; report-uri /csp-report"
 {
@@ -213,6 +215,8 @@ server {
     ssl_certificate_key $MAIN_CERT/privkey.pem;
     $SSL_OPTS
     root /var/www/html;
+    # скрытые служебные файлы (.git, .env, .gitignore…) не отдаются; папка для сертификатов — открыта
+    location ~ /\.(?!well-known/) { return 404; }
     index index.html index.nginx-debian.html;
     $SEC
     add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
@@ -229,6 +233,8 @@ server {
     $SEC
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Content-Security-Policy "$SITE_CSP" always;
+    # скрытые служебные файлы (.git, .env, .gitignore…) не отдаются; папка для сертификатов — открыта
+    location ~ /\.(?!well-known/) { return 404; }
     location /admin { return 404; }
     location /internal/ { return 404; }
     location = /api/order { limit_req zone=kit_order burst=3 nodelay; limit_req zone=kit_all burst=40 nodelay; $PROXY }
@@ -248,6 +254,8 @@ server {
     add_header X-Robots-Tag "noindex" always;
     limit_req zone=kit_all burst=40 nodelay;
     $SEC
+    # скрытые служебные файлы (.git, .env, .gitignore…) не отдаются; папка для сертификатов — открыта
+    location ~ /\.(?!well-known/) { return 404; }
     location /internal/ { return 404; }
     location ~ ^/admin/(login|2fa)\$ { limit_req zone=kit_login burst=5 nodelay; limit_req zone=kit_all burst=40 nodelay; $PROXY }
     location / { $PROXY }

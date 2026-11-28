@@ -18,3 +18,20 @@ port = 22
 mode = aggressive
 # в Ubuntu 24.04 служба называется ssh.service, а не sshd.service
 journalmatch = _SYSTEMD_UNIT=ssh.service
+
+# Вход на сайт / в админку / CRM и форма заявки: больше 10 отказов лимита nginx за 10 минут → бан на 1 час.
+# Бан закрывает ТОЛЬКО порты 80 и 443 (сайты). SSH (22) не трогает.
+[nginx-limit]
+enabled = true
+filter = nginx-limit-req[ngx_limit_req_zones="kit_login|crm_login|kit_order"]
+backend = auto
+logpath = /var/log/nginx/error.log
+port = http,https
+banaction = iptables-multiport
+action = iptables-multiport[name=nginx-limit, port="http,https", protocol=tcp]
+maxretry = 10
+findtime = 10m
+bantime = 1h
+# сам сервер и контейнер WhatsApp ходят к сайтам по внешнему адресу — их не баним.
+# На сервере сюда добавлены ещё адрес компьютера с my-server и внешний адрес сервера (в репозиторий не выкладываются).
+ignoreip = 127.0.0.1/8 ::1 172.16.0.0/12

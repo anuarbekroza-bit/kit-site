@@ -771,8 +771,19 @@ async function pageStaff(route) {
       <section class="card" style="overflow-x:auto"><h2>Что может каждая роль</h2>
         <table class="tbl"><thead><tr><th>Действие</th><th>Продавец</th><th>Руководитель</th><th>Владелец</th><th>Разработчик</th></tr></thead>
         <tbody>${PERMS_TABLE.map((row) => `<tr><td>${row[0]}</td>${row.slice(1).map((c) => `<td style="color:${c === '—' ? '#8A919B' : c === 'да' ? '#0E6B4D' : '#6A4A00'};font-weight:600">${c}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      </section>
+      <section class="card" style="overflow-x:auto"><h2>Журнал просмотров карточек клиентов</h2>
+        <p class="mut" style="margin-top:0">Кто и когда открывал карточку клиента (чат или сделку). Повторные открытия одной карточки — не чаще раза в 10 минут. Последние 300.</p>
+        <div id="audit-views" class="mut">Загрузка…</div>
       </section>`
   });
+  api('GET', '/audit/views').then((a) => {
+    const el = document.getElementById('audit-views');
+    if (!el) return;
+    el.innerHTML = a.views.length ? `<table class="tbl"><thead><tr><th>Когда (Астана)</th><th>Сотрудник</th><th>Роль</th><th>Клиент</th><th>Где</th><th>Адрес</th></tr></thead>
+      <tbody>${a.views.map((v) => `<tr><td>${esc(v.at)}</td><td>${esc(v.user)}</td><td>${esc(v.role)}</td><td class="b">${esc(v.client)}</td><td>${esc(v.via)}</td><td class="mut">${esc(v.ip)}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="empty">Просмотров пока нет</p>';
+  }).catch((e) => { const el = document.getElementById('audit-views'); if (el) el.textContent = e.message; });
   const form = (u) => {
     openModal(`<h2>${u ? 'Изменить: ' + esc(u.name) : 'Новый сотрудник'}</h2>
       <div class="field"><label for="u-name">Имя</label><input id="u-name" class="input" value="${esc(u?.name)}"></div>
