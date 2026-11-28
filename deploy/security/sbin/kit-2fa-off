@@ -1,0 +1,7 @@
+#!/bin/bash
+# Сбросить Google Authenticator у логина в админке и CRM (потерян телефон). Запуск: sudo kit-2fa-off <логин>
+# При следующем входе пользователь заново отсканирует QR-код.
+[ -z "$1" ] && { echo "Укажите логин: sudo kit-2fa-off roza"; exit 1; }
+cd /opt/kit-app && sudo -u kit env KIT_DATA=/var/lib/kit /usr/bin/node --disable-warning=ExperimentalWarning cli.js 2fa-off "$1"
+cd /opt/crm-app && sudo -u crm env CRM_DATA=/var/lib/crm /usr/bin/node --disable-warning=ExperimentalWarning cli.js 2fa-off "$1"
+exit 0

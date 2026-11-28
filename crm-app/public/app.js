@@ -30,7 +30,7 @@ async function api(method, url, body) {
   });
   let data = {};
   try { data = await res.json(); } catch { /* пусто */ }
-  if (res.status === 401 && !url.startsWith('/login') && !url.startsWith('/invite')) {
+  if (res.status === 401 && url !== '/me' && !url.startsWith('/login') && !url.startsWith('/invite') && !url.startsWith('/2fa') && !url.startsWith('/device')) {
     state.me = null;
     go('login');
     throw new Error(data.error || 'Войдите в систему');
@@ -74,7 +74,8 @@ const NAV = [
   ['whatsapp', 'WhatsApp', 'whatsapp'],
   ['brain', 'Мозг ИИ', 'aiBrain'],
   ['sotrudniki', 'Сотрудники и доступ', 'staff'],
-  ['sistema', 'Система', 'system']
+  ['sistema', 'Система', 'system'],
+  ['bezopasnost', 'Вход и безопасность', null]
 ];
 const allowed = (perm) => !perm || (state.me && state.me.can[perm]);
 const defaultRoute = () => (state.me.can.sell ? (state.me.can.reportsAll ? 'otchety' : 'kassa') : state.me.can.system ? 'sistema' : 'sklad');
@@ -171,7 +172,7 @@ async function render() {
     const item = NAV.find(([r]) => r === route);
     if (!item || !allowed(item[2])) return go(defaultRoute());
     const pages = { kassa: pageKassa, sklad: pageSklad, prihod: pagePrihod, prodazhi: pageProdazhi, otchety: pageOtchety,
-      klienty: pageSoon, chats: pageChats, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, brain: pageBrain, sotrudniki: pageStaff, sistema: pageSystem };
+      klienty: pageSoon, chats: pageChats, chaty: pageChaty, '1c': pageSoon, whatsapp: pageWhatsapp, brain: pageBrain, sotrudniki: pageStaff, sistema: pageSystem, bezopasnost: pageSecurity };
     await pages[route](route, rest);
   } catch (e) {
     if (state.me) oops(e);
@@ -182,14 +183,10 @@ async function render() {
 function pageLogin() {
   document.title = 'Вход · Кит';
   let pin = '';
-  let mode = 'pin';
+  let mode = 'pass'; // вход по PIN выключен
   const draw = () => {
     $app.innerHTML = `<div class="login"><div class="card">
       <div class="brand" style="padding:0">${LOGO}<span class="brand-name">Кит · CRM</span></div>
-      <div class="seg" role="group" aria-label="Способ входа">
-        <button type="button" class="${mode === 'pin' ? 'on' : ''}" data-act="mode" data-m="pin" aria-pressed="${mode === 'pin'}">Продавец · PIN</button>
-        <button type="button" class="${mode === 'pass' ? 'on' : ''}" data-act="mode" data-m="pass" aria-pressed="${mode === 'pass'}">Логин и пароль</button>
-      </div>
       ${mode === 'pin' ? `
         <div class="pin-dots" aria-label="Введено цифр: ${pin.length}">${[0, 1, 2, 3, 4, 5].map((i) => `<i class="${i < pin.length ? 'on' : ''}"></i>`).join('')}</div>
         <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((d) => `<button type="button" data-act="d" data-d="${d}">${d}</button>`).join('')}
@@ -212,7 +209,7 @@ function pageLogin() {
       try { await api('POST', '/login', { pin }); await done(); } catch (e) { pin = ''; draw(); oops(e); }
     },
     passGo: async () => {
-      try { await api('POST', '/login', { login: val('#l-login'), password: val('#l-pass') }); await done(); } catch (e) { oops(e); }
+      try { const r = await api('POST', '/login', { login: val('#l-login'), password: val('#l-pass') }); if (r.step) return pageSecond(); await done(); } catch (e) { oops(e); }
     }
   };
   window.onkeydown = (e) => {
@@ -222,6 +219,95 @@ function pageLogin() {
     else if (e.key === 'Enter') acts.pinGo();
   };
   draw();
+}
+
+// ---------- второй шаг входа: Google Authenticator ----------
+async function pageSecond() {
+  document.title = 'Код · Кит';
+  let st;
+  try { st = await api('GET', '/2fa/state'); } catch (e) { toast(e.message, true); return pageLogin(); }
+  const card = (inner) => { $app.innerHTML = `<div class="login"><div class="card"><div class="brand" style="padding:0">${LOGO}<span class="brand-name">Кит · CRM</span></div>${inner}</div></div>`; document.getElementById('c-code')?.focus(); };
+  const finish = async () => { state.me = await api('GET', '/me'); history.replaceState(null, '', '#/' + defaultRoute()); render(); };
+  let waitTimer = null;
+  const waitDevice = (sent) => {
+    card(`<h1 style="font-size:20px">Подтвердите вход в Telegram</h1>
+      <p style="margin:0;color:#5B6470">Это устройство входит впервые. Владельцу в бот <b>@serverroza_bot</b> пришло сообщение — нажмите там <b>«✅ Это я»</b>. Страница откроется сама. Ждём до 10 минут.</p>
+      ${sent === 0 ? '<p style="margin:0;color:#B3261E">Сообщение в Telegram не отправилось. Владелец может подтвердить вход на сервере командой <b>sudo kit-device-ok</b>.</p>' : ''}
+      <p id="w-st" style="margin:0">⏳ Ждём подтверждения…</p><a href="#/login" data-act="back">← Отменить</a>`);
+    acts = { back: () => { clearTimeout(waitTimer); pageLogin(); } };
+    const tick = async () => {
+      if (state.me || location.hash.startsWith('#/invite')) return;
+      try {
+        const r = await api('GET', '/device/status');
+        const el = document.getElementById('w-st');
+        if (r.ok) { if (el) el.textContent = '✅ Подтверждено, входим…'; return finish(); }
+        if (r.denied) { if (el) el.textContent = '⛔ Вход отклонён владельцем.'; return; }
+        if (r.expired) { toast('Время на подтверждение вышло. Войдите заново.', true); return pageLogin(); }
+      } catch { /* сеть — попробуем ещё раз */ }
+      waitTimer = setTimeout(tick, 3000);
+    };
+    waitTimer = setTimeout(tick, 2000);
+  };
+  const showCodes = (codes, wait) => {
+    card(`<h1 style="font-size:20px">Google Authenticator включён ✓</h1>
+      <p style="margin:0"><b>Сохраните эти 10 резервных кодов</b> — перепишите на бумагу или сохраните в надёжном месте. Каждый срабатывает один раз вместо 6 цифр, если телефона нет под рукой. Больше они показаны не будут.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-family:ui-monospace,Menlo,monospace;font-size:17px;background:#F3F5F8;padding:12px 16px;border-radius:10px">${codes.map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+      <button type="button" class="btn primary" data-act="go">Я сохранил(а) коды — продолжить</button>`);
+    acts = { go: () => (wait ? waitDevice(wait.sent) : finish()) };
+  };
+  const submit = async () => {
+    try {
+      const r = await api('POST', '/2fa', { code: val('#c-code') });
+      if (r.codes) return showCodes(r.codes, r.device === 'wait' ? { sent: r.sent } : null);
+      if (r.backupLeft !== undefined) toast(`Вход по резервному коду. Осталось кодов: ${r.backupLeft}`);
+      if (r.device === 'wait') return waitDevice(r.sent);
+      await finish();
+    } catch (e) {
+      if (e.status === 401) { toast(e.message, true); return pageLogin(); }
+      oops(e); const el = document.getElementById('c-code'); if (el) { el.value = ''; el.focus(); }
+    }
+  };
+  const input = (max) => `<div class="field"><label for="c-code">${max === 6 ? '6 цифр из приложения' : 'Код из Google Authenticator или резервный код'}</label>
+    <input id="c-code" class="input" inputmode="numeric" autocomplete="one-time-code" maxlength="${max}" style="font-size:24px;letter-spacing:.3em;text-align:center" data-enter="submit"></div>`;
+  if (st.step === 'enroll') {
+    card(`<h1 style="font-size:20px">Включите вход с кодом</h1>
+      <p style="margin:0;color:#5B6470">Теперь после пароля нужен ещё код из телефона. Это защищает CRM, даже если пароль узнают.</p>
+      <ol style="margin:0;padding-left:20px;color:#5B6470;line-height:1.5"><li>Установите на телефон <b>Google Authenticator</b>.</li>
+        <li>Нажмите <b>«+»</b> → <b>«Сканировать QR-код»</b> и наведите камеру на код ниже.</li><li>Введите 6 цифр из приложения.</li></ol>
+      <div style="display:flex;justify-content:center">${st.svg}</div>
+      <details style="color:#5B6470"><summary>Не получается отсканировать? Ввести ключ вручную</summary>
+        <p style="margin:6px 0">«+» → «Ввести ключ настройки». Аккаунт: <b>${esc(st.account)}</b>, ключ:</p>
+        <div style="font-family:ui-monospace,Menlo,monospace;word-break:break-all;background:#F3F5F8;padding:8px 10px;border-radius:8px">${esc(st.secret)}</div></details>
+      ${input(6)}<button type="button" class="btn primary" data-act="submit">Подтвердить</button>`);
+  } else {
+    card(`<h1 style="font-size:20px">Код из Google Authenticator</h1>
+      <p style="margin:0;color:#5B6470">Откройте Google Authenticator и введите 6 цифр для «CRM Кит». Нет телефона — введите резервный код.</p>
+      ${input(9)}<button type="button" class="btn primary" data-act="submit">Войти</button>
+      <a href="#/login" data-act="back">← Ввести логин заново</a>`);
+  }
+  acts = { submit, back: () => pageLogin() };
+}
+
+// ---------- вход и безопасность (каждый сотрудник) ----------
+async function pageSecurity(route) {
+  const s = await api('GET', '/me/2fa');
+  shell(route, {
+    title: 'Вход и безопасность',
+    body: `<section class="card" style="max-width:520px"><h2>Google Authenticator</h2>
+      <p>${s.enabled ? '<span class="pill ok">Включён ✓</span>' : 'Не включён'}</p>
+      ${s.enabled ? `<p class="mut">Резервных кодов осталось: <b>${s.backupLeft}</b> из 10. Новые коды заменят старые.</p>
+        <div class="field"><label for="s-code">Код из Google Authenticator</label><input id="s-code" class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" data-enter="newCodes"></div>
+        <button type="button" class="btn" data-act="newCodes">Новые резервные коды</button><div id="s-codes"></div>` : ''}
+    </section>`
+  });
+  acts.newCodes = async () => {
+    try {
+      const r = await api('POST', '/me/2fa/backup', { code: val('#s-code') });
+      document.getElementById('s-codes').innerHTML = `<p style="margin-top:14px"><b>Сохраните коды</b> — больше они показаны не будут:</p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-family:ui-monospace,Menlo,monospace;font-size:16px;background:#F3F5F8;padding:12px 16px;border-radius:10px">${r.codes.map((c) => `<span>${esc(c)}</span>`).join('')}</div>`;
+      document.getElementById('s-code').value = '';
+    } catch (e) { oops(e); }
+  };
 }
 
 async function pageInvite(token) {
@@ -246,9 +332,8 @@ async function pageInvite(token) {
       if (val('#i-pass') !== val('#i-pass2')) return toast('Пароли не совпадают', true);
       try {
         await api('POST', '/invite/' + encodeURIComponent(token), { login: val('#i-login'), password: val('#i-pass') });
-        state.me = await api('GET', '/me');
-        history.replaceState(null, '', '#/' + defaultRoute());
-        render();
+        history.replaceState(null, '', '#/login');
+        return pageSecond();
       } catch (e) { oops(e); }
     }
   };
@@ -680,7 +765,7 @@ async function pageStaff(route) {
       <tbody>${users.map((u) => `<tr${u.active ? '' : ' style="opacity:.55"'}>
         <td class="b">${esc(u.name)}${u.active ? '' : ' <span class="tag">отключён</span>'}</td>
         <td><span class="tag role-${u.role}">${ROLES[u.role]}</span></td>
-        <td>${u.role === 'seller' ? (u.has_pin ? 'по PIN-коду' : '<span class="tag few">PIN не задан</span>') : (u.has_password ? 'логин ' + esc(u.login) : '<span class="tag few">ждёт пароль по ссылке</span>')}</td>
+        <td>${u.has_password ? 'логин ' + esc(u.login) : '<span class="tag few">ждёт пароль по ссылке</span>'}</td>
         <td class="mut" style="font-size:14px">${esc(u.last_sale || '—')}</td>
         <td class="r"><button type="button" class="btn small" data-act="edit" data-id="${u.id}">Изменить</button></td></tr>`).join('')}</tbody></table></div>
       <section class="card" style="overflow-x:auto"><h2>Что может каждая роль</h2>
@@ -700,9 +785,7 @@ async function pageStaff(route) {
         <button type="button" class="btn primary" data-act="save" data-id="${u?.id || ''}">Сохранить</button></div>`);
     const extra = () => {
       const role = val('#u-role');
-      document.getElementById('u-extra').innerHTML = role === 'seller'
-        ? `<div class="field"><label for="u-pin">${u?.has_pin ? 'Новый PIN (оставьте пустым, чтобы не менять)' : 'PIN для входа, 4–6 цифр'}</label><input id="u-pin" class="input" inputmode="numeric" autocomplete="off"></div>`
-        : `<div class="field"><label for="u-login">Логин${u?.login ? '' : ' (можно не заполнять — сотрудник придумает сам)'}</label><input id="u-login" class="input" value="${esc(u?.login)}" autocomplete="off"></div>
+      document.getElementById('u-extra').innerHTML = `<div class="field"><label for="u-login">Логин${u?.login ? '' : ' (можно не заполнять — сотрудник придумает сам)'}</label><input id="u-login" class="input" value="${esc(u?.login)}" autocomplete="off"></div>
            <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="u-invite" ${u?.has_password ? '' : 'checked'}> Создать ссылку, по которой сотрудник задаст пароль</label>`;
     };
     extra();
@@ -716,8 +799,8 @@ async function pageStaff(route) {
       const id = Number(el.dataset.id) || 0;
       const body = { name: val('#u-name'), role: val('#u-role') };
       if (id) body.active = document.getElementById('u-active').checked;
-      if (body.role === 'seller') { if (val('#u-pin')) body.pin = val('#u-pin'); }
-      else { if (val('#u-login')) body.login = val('#u-login'); body.invite = !!document.getElementById('u-invite')?.checked; }
+      if (val('#u-login')) body.login = val('#u-login');
+      body.invite = !!document.getElementById('u-invite')?.checked;
       try {
         const r = await api(id ? 'PUT' : 'POST', id ? `/users/${id}` : '/users', body);
         if (r.invite) {

@@ -74,6 +74,13 @@ if ! grep -q '^KIT_SECRET_KEY=' "$ENV_FILE"; then
   echo "KIT_SECRET_KEY=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")" >> "$ENV_FILE"
   echo "   Мастер-ключ для шифрования секретов создан ($ENV_FILE)"
 fi
+# общий служебный токен «бот сервера ↔ CRM» (вход через Telegram, снятие блокировки входа). Один и тот же в обоих файлах.
+if ! grep -q '^INTERNAL_TOKEN=' "$ENV_FILE"; then
+  TOK=$(grep -m1 '^INTERNAL_TOKEN=' /etc/crm/crm.env 2>/dev/null | cut -d= -f2- || true)
+  [ -n "$TOK" ] || TOK=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+  echo "INTERNAL_TOKEN=$TOK" >> "$ENV_FILE"; unset TOK
+  echo "   Служебный токен связи с CRM создан ($ENV_FILE)"
+fi
 # WhatsApp: если на сервере стоит Evolution API (/opt/evolution) — передаём его ключ приложению (в базу — зашифрованным)
 EVO_ENV=/opt/evolution/.env
 if [ -f "$EVO_ENV" ]; then
@@ -176,6 +183,18 @@ ADMIN_CERT=/etc/letsencrypt/live/$ADMIN_DOMAIN
 PROXY='proxy_pass http://127.0.0.1:3000; proxy_set_header Host $host; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto https;'
 CONF=/etc/nginx/sites-available/sites
 [ -f "$CONF" ] && cp "$CONF" "/root/nginx-sites-backup-$(date +%Y%m%d-%H%M%S)"
+# лимиты частоты запросов (зоны используются ниже и в файле CRM); см. deploy/security/
+cat > /etc/nginx/conf.d/kit-limits.conf <<'LIMITS'
+# Лимиты частоты запросов с одного адреса (сайт «Кит», админка, CRM)
+limit_req_zone $binary_remote_addr zone=kit_all:10m   rate=20r/s;  # общий потолок от наплыва запросов
+limit_req_zone $binary_remote_addr zone=kit_order:10m rate=6r/m;   # форма заявки на сайте
+limit_req_zone $binary_remote_addr zone=kit_login:10m rate=10r/m;  # страницы входа и кода — админка
+limit_req_zone $binary_remote_addr zone=crm_login:10m rate=10r/m;  # страницы входа и кода — CRM
+limit_req_status 429;
+limit_req_log_level warn;
+LIMITS
+SEC='add_header Strict-Transport-Security "max-age=31536000" always; add_header X-Frame-Options "DENY" always;'
+SITE_CSP="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; report-uri /csp-report"
 {
 cat <<EOF
 # Сайты на сервере. Файл создан установщиком «Кит».
@@ -195,6 +214,8 @@ server {
     $SSL_OPTS
     root /var/www/html;
     index index.html index.nginx-debian.html;
+    $SEC
+    add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
 }
 server {
     listen 443 ssl;
@@ -204,7 +225,13 @@ server {
     ssl_certificate_key $MAIN_CERT/privkey.pem;
     $SSL_OPTS
     client_max_body_size 1m;
+    limit_req zone=kit_all burst=40 nodelay;
+    $SEC
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Content-Security-Policy "$SITE_CSP" always;
     location /admin { return 404; }
+    location /internal/ { return 404; }
+    location = /api/order { limit_req zone=kit_order burst=3 nodelay; limit_req zone=kit_all burst=40 nodelay; $PROXY }
     location / { $PROXY }
 }
 EOF
@@ -219,6 +246,10 @@ server {
     $SSL_OPTS
     client_max_body_size 20m;
     add_header X-Robots-Tag "noindex" always;
+    limit_req zone=kit_all burst=40 nodelay;
+    $SEC
+    location /internal/ { return 404; }
+    location ~ ^/admin/(login|2fa)\$ { limit_req zone=kit_login burst=5 nodelay; limit_req zone=kit_all burst=40 nodelay; $PROXY }
     location / { $PROXY }
 }
 EOF

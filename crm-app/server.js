@@ -10,6 +10,42 @@ const chats = require('./chats');
 const tg = require('./tg');
 const ai = require('./ai');
 const responder = require('./responder');
+const guard = require('./loginguard').create(db);
+const tfa = require('./twofa').create(db, process.env.CRM_SECRET_KEY, 'CRM Кит');
+const devs = require('./devices').create(db);
+const devCookie = (t, maxAge) => `crm_dev=${t}; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+// связь с ботом сервера (он живёт в приложении сайта на этом же сервере)
+async function kitInternal(method, p, body) {
+  const r = await fetch((process.env.KIT_INTERNAL_URL || 'http://127.0.0.1:3000') + p, { method, headers: { 'content-type': 'application/json', 'x-internal-token': process.env.INTERNAL_TOKEN || '' },
+    body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'бот сервера ответил ' + r.status);
+  return j;
+}
+function internalOk(req) {
+  const want = Buffer.from(String(process.env.INTERNAL_TOKEN || ''));
+  const got = Buffer.from(String(req.headers['x-internal-token'] || ''));
+  const local = !req.headers['x-real-ip'] && !req.headers['x-forwarded-for'] && /^(::ffff:)?127\.0\.0\.1$|^::1$/.test(req.socket.remoteAddress || '');
+  return local && want.length >= 32 && got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+const addCookies = (res, ...c) => res.setHeader('Set-Cookie', [res.getHeader('Set-Cookie') || [], ...c].flat());
+// пароль и код верны. Знакомое устройство → вход + уведомление в Telegram; новое → ждём «Это я» владельца
+async function afterSecond(req, res, u, ip) {
+  const ua = req.headers['user-agent'] || '';
+  const info = { app: 'crm', login: u.login || u.name, role: ROLE_NAMES[u.role], ua, ip, user_id: u.id };
+  if (devs.check(u.id, parseCookies(req).crm_dev)) {
+    startSession(res, u.id); addCookies(res, pendingCookie('', 0));
+    console.log(new Date().toISOString(), 'Вход: ' + info.login + ' (знакомое устройство, ' + ip + ')');
+    kitInternal('POST', '/internal/login-alert', info).catch((e) => console.error('уведомление о входе:', e.message));
+    return {};
+  }
+  let j;
+  try { j = await kitInternal('POST', '/internal/login-alert', { ...info, need_approval: true }); }
+  catch (e) { console.error('запрос подтверждения:', e.message); fail(503, 'Не удалось отправить подтверждение в Telegram. Попробуйте через минуту.'); }
+  console.log(new Date().toISOString(), 'Вход: ' + info.login + ' с нового устройства — ждёт подтверждения (' + ip + ')');
+  res.setHeader('Set-Cookie', pendingCookie(tfa.pending.create(u.id, 'device', ip, ua, 10, j.rid), 600));
+  return { device: 'wait', sent: j.sent };
+}
 
 const PORT = Number(process.env.PORT || 3100);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -86,17 +122,7 @@ function permsOf(user) {
   return out;
 }
 
-// ---------- защита от подбора ----------
-const attempts = new Map(); // ip -> {n, until}
-function checkRate(ip) {
-  const a = attempts.get(ip);
-  if (a && a.until > Date.now() && a.n >= 10) fail(429, 'Слишком много попыток. Подождите 15 минут.');
-}
-function noteFail(ip) {
-  const a = attempts.get(ip);
-  if (!a || a.until < Date.now()) attempts.set(ip, { n: 1, until: Date.now() + 15 * 60e3 });
-  else a.n += 1;
-}
+// ---------- защита от подбора: лимиты по адресу, логину и общий — в loginguard.js (хранятся в базе) ----------
 
 // ---------- сессии ----------
 function parseCookies(req) {
@@ -119,6 +145,14 @@ function startSession(res, userId) {
   db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+${SESSION_DAYS} days'))`)
     .run(sha256(token), userId);
   res.setHeader('Set-Cookie', `crm_s=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}`);
+}
+// второй шаг входа: пароль верный → код Google Authenticator (или его настройка)
+const pendingCookie = (token, maxAge) => `crm_2fa=${token}; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+function beginSecondStep(req, res, userId, ip) {
+  const kind = tfa.isEnabled(userId) ? 'verify' : 'enroll';
+  const pt = tfa.pending.create(userId, kind, ip, req.headers['user-agent']);
+  res.setHeader('Set-Cookie', pendingCookie(pt, 600));
+  return send(res, 200, { ok: true, step: kind === 'verify' ? '2fa' : 'enroll' });
 }
 function endSession(req, res) {
   const token = parseCookies(req).crm_s;
@@ -396,12 +430,7 @@ function saveUser(user, body, id) {
       uid = Number(db.prepare('INSERT INTO users (name, role) VALUES (?, ?)').run(name, role).lastInsertRowid);
     }
     const out = { id: uid };
-    if (body.pin) {
-      const pin = String(body.pin);
-      if (!/^\d{4,6}$/.test(pin)) fail(400, 'PIN — от 4 до 6 цифр');
-      if (pinTaken(pin, uid)) fail(409, 'Такой PIN уже у другого сотрудника');
-      db.prepare('UPDATE users SET pin_hash = ? WHERE id = ?').run(hashSecret(pin), uid);
-    }
+    if (body.pin) fail(400, 'Вход по PIN выключен: сотрудник входит по логину и паролю.');
     if (body.login) {
       const login = str(body.login, 'Логин', { max: 60 }).toLowerCase();
       if (!/^[a-z0-9._@+-]{3,60}$/.test(login)) fail(400, 'Логин: латиница, цифры, точка; от 3 символов');
@@ -637,23 +666,91 @@ async function api(req, res, url) {
 
   if (p === '/health' && method === 'GET') return send(res, 200, { ok: true, version: VERSION });
 
-  if (p === '/login' && method === 'POST') {
-    checkRate(ip);
-    let u = null;
-    if (body.pin) {
-      const pin = String(body.pin);
-      if (/^\d{4,6}$/.test(pin)) {
-        u = db.prepare("SELECT id, pin_hash FROM users WHERE pin_hash IS NOT NULL AND active = 1").all()
-          .find((x) => checkSecret(pin, x.pin_hash)) || null;
-      }
-    } else if (body.login && body.password) {
-      const row = db.prepare('SELECT id, pass_hash FROM users WHERE login = ? AND active = 1').get(String(body.login).trim().toLowerCase());
-      if (row && checkSecret(String(body.password), row.pass_hash)) u = row;
-    }
-    if (!u) { noteFail(ip); fail(401, body.pin ? 'Неверный PIN' : 'Неверный логин или пароль'); }
-    attempts.delete(ip);
-    startSession(res, u.id);
+  // служебное: снять блокировку входа (вызывает бот сервера на этом же сервере, не через интернет)
+  if (p.startsWith('/internal/') && !internalOk(req)) fail(404, 'Не найдено');
+  if (p === '/internal/revoke' && method === 'POST') {
+    const uid = int(body.user_id, 'user_id', { min: 1 });
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(uid);
+    const n = devs.revokeUser(uid);
+    console.log(new Date().toISOString(), 'Через бот сервера закрыты все входы пользователя №' + uid + ', устройств забыто: ' + n);
     return send(res, 200, { ok: true });
+  }
+  if (p === '/internal/unlock' && method === 'POST') {
+    const cleared = guard.unlock();
+    console.log(new Date().toISOString(), 'Блокировка входа снята через бот сервера, записей:', cleared);
+    return send(res, 200, { ok: true, cleared });
+  }
+
+  if (p === '/login' && method === 'POST') {
+    if (body.pin !== undefined) fail(400, 'Вход по PIN выключен. Войдите по логину и паролю.');
+    const loginName = typeof body.login === 'string' ? body.login.trim().toLowerCase().slice(0, 64) : '';
+    const known = loginName ? db.prepare('SELECT id FROM users WHERE login = ?').get(loginName) : null;
+    const bl = guard.blocked(ip, loginName, { trusted: !!known && devs.check(known.id, parseCookies(req).crm_dev, false) });
+    if (bl) fail(429, guard.message(bl));
+    let u = null;
+    if (loginName && typeof body.password === 'string' && body.password) {
+      const row = db.prepare('SELECT id, pass_hash FROM users WHERE login = ? AND active = 1').get(loginName);
+      if (row && checkSecret(body.password, row.pass_hash)) u = row;
+    }
+    if (!u) { guard.failed(ip, loginName); fail(401, 'Неверный логин или пароль'); }
+    guard.succeeded(ip, loginName);
+    return beginSecondStep(req, res, u.id, ip);
+  }
+
+  if (p === '/2fa/state' && method === 'GET') {
+    const pend = tfa.pending.get(parseCookies(req).crm_2fa);
+    const u = pend && db.prepare('SELECT id, login, name FROM users WHERE id = ? AND active = 1').get(pend.user_id);
+    if (!u) fail(401, 'Время на ввод кода вышло. Войдите заново.');
+    if (pend.kind === 'verify') return send(res, 200, { step: '2fa' });
+    const e = tfa.startEnroll(u.id, u.login || u.name);
+    res.setHeader('Cache-Control', 'no-store');
+    return send(res, 200, { step: 'enroll', svg: e.svg, secret: e.secret, account: u.login || u.name });
+  }
+  if (p === '/2fa' && method === 'POST') {
+    const pt = parseCookies(req).crm_2fa;
+    const pend = tfa.pending.get(pt);
+    const u = pend && pend.kind !== 'device' && db.prepare('SELECT id, login, name, role FROM users WHERE id = ? AND active = 1').get(pend.user_id);
+    if (!u) fail(401, 'Время на ввод кода вышло. Войдите заново.');
+    const bl = guard.blocked(ip, u.login, { trusted: devs.check(u.id, parseCookies(req).crm_dev, false) });
+    if (bl) fail(429, guard.message(bl));
+    const code = typeof body.code === 'string' ? body.code : '';
+    const miss = () => {
+      guard.failed(ip, u.login);
+      if (tfa.pending.miss(pt)) { res.setHeader('Set-Cookie', pendingCookie('', 0)); fail(401, 'Слишком много неверных кодов. Войдите заново.'); }
+      fail(400, 'Неверный код');
+    };
+    if (pend.kind === 'enroll') {
+      const codes = tfa.confirmEnroll(u.id, code);
+      if (!codes) miss();
+      guard.succeeded(ip, u.login); tfa.pending.remove(pt);
+      console.log(new Date().toISOString(), 'Вход: ' + u.login + ' включил Google Authenticator (' + ip + ')');
+      const a = await afterSecond(req, res, u, ip);
+      return send(res, 200, { ok: true, codes, ...a });
+    }
+    const ok = tfa.verify(u.id, code);
+    if (!ok) miss();
+    guard.succeeded(ip, u.login); tfa.pending.remove(pt);
+    if (ok.how === 'backup') console.log(new Date().toISOString(), 'Вход: ' + u.login + ' ввёл резервный код, осталось ' + ok.left);
+    const a = await afterSecond(req, res, u, ip);
+    return send(res, 200, { ok: true, backupLeft: ok.how === 'backup' ? ok.left : undefined, ...a });
+  }
+  if (p === '/device/status' && method === 'GET') {
+    const pt = parseCookies(req).crm_2fa;
+    const pend = tfa.pending.get(pt);
+    if (!pend || pend.kind !== 'device') return send(res, 200, { expired: true });
+    let st;
+    try { st = (await kitInternal('GET', '/internal/login-request/' + pend.data)).status; } catch { return send(res, 200, { wait: true }); }
+    if (st === 'ok') {
+      tfa.pending.remove(pt);
+      const u = db.prepare('SELECT id, login FROM users WHERE id = ? AND active = 1').get(pend.user_id);
+      if (!u) return send(res, 200, { expired: true });
+      const t = devs.add(u.id, req.headers['user-agent'], ip);
+      startSession(res, u.id); addCookies(res, devCookie(t, 365 * 86400), pendingCookie('', 0));
+      console.log(new Date().toISOString(), 'Вход: ' + u.login + ' — новое устройство подтверждено в Telegram (' + ip + ')');
+      return send(res, 200, { ok: true });
+    }
+    if (st === 'no' || st === 'expired') { tfa.pending.remove(pt); res.setHeader('Set-Cookie', pendingCookie('', 0)); return send(res, 200, { [st === 'no' ? 'denied' : 'expired']: true }); }
+    return send(res, 200, { wait: true });
   }
 
   if ((m = p.match(/^\/invite\/([A-Za-z0-9_-]{20,})$/))) {
@@ -675,8 +772,8 @@ async function api(req, res, url) {
         db.prepare('UPDATE invites SET used = 1 WHERE user_id = ?').run(inv.user_id);
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(inv.user_id);
       });
-      startSession(res, inv.user_id);
-      return send(res, 200, { ok: true });
+      tfa.disable(inv.user_id); // новый пароль по ссылке → Google Authenticator настраивается заново
+      return beginSecondStep(req, res, inv.user_id, ip);
     }
   }
 
@@ -686,6 +783,14 @@ async function api(req, res, url) {
   if (p === '/logout' && method === 'POST') { endSession(req, res); return send(res, 200, { ok: true }); }
   if (p === '/me' && method === 'GET') {
     return send(res, 200, { ...user, role_name: ROLE_NAMES[user.role], can: permsOf(user), demo: isDemo(), version: VERSION });
+  }
+  if (p === '/me/2fa' && method === 'GET') return send(res, 200, tfa.status(user.id));
+  if (p === '/me/2fa/backup' && method === 'POST') {
+    const bl = guard.blocked(ip, String(user.id));
+    if (bl) fail(429, guard.message(bl));
+    const codes = tfa.newBackupCodes(user.id, typeof body.code === 'string' ? body.code : '');
+    if (!codes) { guard.failed(ip, String(user.id)); fail(400, 'Неверный код из Google Authenticator'); }
+    return send(res, 200, { codes });
   }
   if (p === '/categories' && method === 'GET') return send(res, 200, db.prepare('SELECT id, name FROM categories ORDER BY sort, name').all());
   if (p === '/suppliers' && method === 'GET') { need(user, 'receive'); return send(res, 200, db.prepare('SELECT id, name FROM suppliers ORDER BY name').all()); }
@@ -841,7 +946,16 @@ const server = http.createServer(async (req, res) => {
 });
 
 // старые сессии и приглашения — чистим раз в час
+// вход по PIN выключен — старые PIN не действуют
+db.prepare('UPDATE users SET pin_hash = NULL WHERE pin_hash IS NOT NULL').run();
+// включение двухфакторного входа: старые сессии (вошедшие без кода) закрываем один раз
+if (!db.prepare("SELECT 1 FROM meta WHERE key = '2fa_sessions_reset'").get()) {
+  db.prepare('DELETE FROM sessions').run();
+  db.prepare("INSERT INTO meta (key, value) VALUES ('2fa_sessions_reset', ?)").run(new Date().toISOString());
+  console.log('2FA: старые сессии закрыты');
+}
 setInterval(() => {
+  guard.cleanup(); tfa.pending.cleanup(); devs.cleanup();
   db.prepare("DELETE FROM sessions WHERE expires_at < datetime('now')").run();
   db.prepare("DELETE FROM invites WHERE expires_at < datetime('now', '-7 days')").run();
 }, 3600e3).unref();

@@ -10,7 +10,8 @@
 // Токен бота вводится в админке (раздел «Telegram-бот») и хранится в базе.
 const store = require('./db');
 const images = require('./images');
-const { canEdit } = require('./schema');
+const { canEdit, canOrders } = require('./schema');
+const mayOrders = user => !!user && canOrders(user.role);
 const voice = require('./voice');
 const tts = require('./tts');
 const assist = require('./assist');
@@ -257,7 +258,7 @@ async function handle(up) {
 
   if (text === '📦 Товары' || text === '/products') return listProducts(user, chat);
   if (text === '➕ Новый товар' || text === '/new') return newProduct(user, chat);
-  if (text === '📨 Заявки' || text === '/orders') return listOrders(chat);
+  if (text === '📨 Заявки' || text === '/orders') return listOrders(user, chat);
   if (text === '/summary') return say(chat, assist.summaryHtml('ru'), summaryKb(user));
   if (text === '🌐 Сайт') return say(chat, `Сайт: ${SITE_URL}\nАдминка: ${ADMIN_URL}`, MENU);
   // обычный текст своими словами — тоже понимаем, если включено голосовое управление
@@ -430,7 +431,8 @@ async function newProduct(user, chat) {
 }
 
 // ---------- заявки ----------
-async function listOrders(chat) {
+async function listOrders(user, chat) {
+  if (!mayOrders(user)) return say(chat, 'Заявки с сайта доступны владельцу и администратору.', MENU);
   const list = store.orders.list(10, true).reverse();
   if (!list.length) return say(chat, 'Открытых заявок нет 🎉', MENU);
   await say(chat, `📨 Открытые заявки: ${list.length}${list.length === 10 ? ' (последние 10)' : ''}`, MENU);
@@ -440,7 +442,7 @@ async function listOrders(chat) {
 async function notifyOrder(o) {
   if (status !== 'ok') return 0;
   let n = 0;
-  for (const l of store.tg.links()) {
+  for (const l of store.tg.links().filter(mayOrders)) {
     try { await say(l.chat_id, orderText(o), orderKb(o)); n++; }
     catch (e) { if (e.tg && e.tg.error_code === 403) store.tg.unlink(l.chat_id); }
   }
@@ -497,6 +499,7 @@ async function onCallback(cq) {
   if (data === 'new') { await answer(); return newProduct(user, chat); }
 
   if ((m = /^o:(\d+):(work|done|cancel)$/.exec(data))) {
+    if (!mayOrders(user)) { await answer('Нет доступа к заявкам'); return; }
     const o = store.orders.byId(m[1]);
     if (!o) { await answer('Заявка не найдена'); return; }
     store.orders.setStatus(o.id, m[2], user.name || user.login);
@@ -695,7 +698,7 @@ async function understandAndRun(user, chat, inp, isVoice) {
   const pl = planned.get(chat);
   if (st && st.step === 'photo_desc' && !inp.image) inp = { ...inp, image: st.image };
   const products = store.getSection('products');
-  const orders = store.orders.list(15, true).map(o => ({ id: o.id, name: o.name, product: o.product, status: store.ORDER_STATUS[o.status] || o.status }));
+  const orders = !mayOrders(user) ? [] : store.orders.list(15, true).map(o => ({ id: o.id, name: o.name, product: o.product, status: store.ORDER_STATUS[o.status] || o.status }));
   const r = await voice.understand(inp, {
     products, orders, awaiting: awaitingText(st),
     confirming: pl && Date.now() - pl.at < PLAN_TTL ? describe(pl.plan, 'ru').replace(/<[^>]+>/g, '') : '',
@@ -779,7 +782,7 @@ async function runCommand(user, chat, r, isVoice) {
     case 'menu': return sayHelp(user, chat, L);
     case 'site': return say(chat, `Сайт: ${SITE_URL}\nАдминка: ${ADMIN_URL}`, MENU);
     case 'list_products': return listProducts(user, chat);
-    case 'list_orders': return listOrders(chat);
+    case 'list_orders': return listOrders(user, chat);
     case 'show_product': if (!(p = await findProduct())) return; return showProduct(chat, p.id);
 
     case 'set_price':
@@ -832,7 +835,7 @@ async function runCommand(user, chat, r, isVoice) {
       return ask({ kind: 'bulk', changes: b.changes, skipped: b.skipped, op: r.bulk_op, via });
     }
     case 'client_message': {
-      const o = r.order_id ? store.orders.byId(r.order_id) : null;
+      const o = r.order_id && mayOrders(user) ? store.orders.byId(r.order_id) : null;
       const phone = o ? o.phone : String(r.phone || '').replace(/\D/g, '').replace(/^8(?=\d{10}$)/, '7');
       if (!o && !/^\d{10,15}$/.test(phone)) return say(chat, T(L, 'cmNoClient'), MENU);
       return sendClientMessage(chat, { orderId: o ? o.id : 0, phone, gist: r.value || r.transcript, lang: r.message_lang || L });
@@ -849,6 +852,7 @@ async function runCommand(user, chat, r, isVoice) {
       if (!(p = await findProduct())) return;
       return sendInstagram(chat, p, r.message_lang);
     case 'order_status': {
+      if (!mayOrders(user)) return say(chat, T(L, 'noAccess'), MENU);
       if (!r.order_id || !r.order_status) return say(chat, T(L, 'noOrder'), MENU);
       const o = store.orders.byId(r.order_id);
       if (!o) return say(chat, T(L, 'orderMissing', r.order_id), MENU);
@@ -883,6 +887,7 @@ function askConfirm(chat, plan, L) {
 
 async function execPlan(user, chat, plan, L) {
   if (plan.kind === 'order') {
+    if (!mayOrders(user)) return say(chat, T(L, 'noAccess'), MENU);
     const o = store.orders.byId(plan.id);
     if (!o) return say(chat, T(L, 'orderMissing', plan.id), MENU);
     store.orders.setStatus(o.id, plan.value, user.name || user.login);
@@ -974,7 +979,7 @@ async function tick() {
       const mins = Math.round((now - Date.parse(String(o.at).replace(' ', 'T') + 'Z')) / 60000);
       if (mins < s.remind_after || mins > 48 * 60) continue;   // старше 2 суток — не напоминаем
       store.db.prepare('INSERT OR IGNORE INTO order_reminders (order_id) VALUES (?)').run(o.id);
-      for (const l of links) await say(l.chat_id, T('ru', 'remind', o.id, mins) + '\n\n' + orderText(o), orderKb(o)).catch(() => {});
+      for (const l of links.filter(mayOrders)) await say(l.chat_id, T('ru', 'remind', o.id, mins) + '\n\n' + orderText(o), orderKb(o)).catch(() => {});
     }
   }
 

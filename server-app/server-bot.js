@@ -146,7 +146,7 @@ function connectLink(userId) {
 }
 
 // ---------- меню ----------
-const MENU = { keyboard: [[{ text: '📊 Статус' }, { text: '💾 Бэкап' }], [{ text: '📂 Бэкапы' }, { text: '🔔 Уведомления' }]], resize_keyboard: true, is_persistent: true };
+const MENU = { keyboard: [[{ text: '📊 Статус' }, { text: '💾 Бэкап' }], [{ text: '📂 Бэкапы' }, { text: '🔔 Уведомления' }], [{ text: '🔓 Снять блокировку входа' }]], resize_keyboard: true, is_persistent: true };
 const REFRESH = { inline_keyboard: [[{ text: '🔄 Обновить', callback_data: 'status' }]] };
 
 async function handle(up) {
@@ -168,9 +168,57 @@ async function handle(up) {
   if (text === '💾 Бэкап' || text === '/backup') return doBackup(user, chat);
   if (text === '📂 Бэкапы' || text === '/backups') return listBackups(user, chat);
   if (text === '🔔 Уведомления' || text === '/alerts') return alertsMenu(chat);
+  if (text === '🔓 Снять блокировку входа' || text === '/unlock') return unlockLogins(user, chat);
   if (m.voice || m.audio) return onVoice(user, chat, m).catch(e => say(chat, '⚠️ ' + esc(e.message), MENU));
   if (text && !text.startsWith('/') && voice.enabled()) return understandAndRun(user, chat, { text }, false).catch(e => say(chat, '⚠️ ' + esc(e.message), MENU));
   return sayHelp(user, chat);
+}
+
+// ---------- уведомления о входе в админку и CRM; «Это я» для нового устройства (только владелец) ----------
+const approvals = require('./approvals').create(store.db);
+const devices = require('./devices');
+const APP_NAME = { admin: 'админку «Кит»', crm: 'CRM «Кит»' };
+async function loginAlert({ app, login, role, ua, ip, userId, rid }) {
+  if (status !== 'ok') return 0;
+  const text = (rid ? '🔐 <b>Вход с нового устройства</b> в ' : '✅ <b>Вход</b> в ') + APP_NAME[app] + '\n' +
+    `👤 ${esc(login)}${role ? ' (' + esc(role) + ')' : ''}\n🕒 ${devices.astana()} (Астана)\n💻 ${esc(devices.label(ua))}\n🌐 ${esc(ip || '?')}` +
+    (rid ? '\n\nВход ждёт вашего подтверждения 10 минут.' : '\nУстройство знакомое.');
+  const kb = rid
+    ? { inline_keyboard: [[{ text: '✅ Это я', callback_data: 'lr:ok:' + rid }, { text: '⛔ Это не я', callback_data: 'lr:no:' + rid }]] }
+    : { inline_keyboard: [[{ text: '⛔ Это не я — закрыть все входы', callback_data: `lk:${app}:${Number(userId) || 0}` }]] };
+  let n = 0;
+  for (const l of store.srv.links()) {
+    if (!isOwner(l)) continue;
+    try { await say(l.chat_id, text, kb); n++; }
+    catch (e) { if (e.tg && e.tg.error_code === 403) store.srv.unlink(l.chat_id); }
+  }
+  return n;
+}
+async function revokeEverywhere(app, userId) {
+  if (app === 'admin') {
+    store.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    devices.create(store.db).revokeUser(userId);
+    return 'ok';
+  }
+  const r = await fetch('http://127.0.0.1:3100/api/internal/revoke', { method: 'POST', headers: { 'x-crm': '1', 'content-type': 'application/json', 'x-internal-token': process.env.INTERNAL_TOKEN || '' },
+    body: JSON.stringify({ user_id: userId }), signal: AbortSignal.timeout(5000) });
+  return r.ok ? 'ok' : 'ошибка ' + r.status;
+}
+
+// ---------- снять блокировку входа в админку и CRM (только владелец) ----------
+async function unlockLogins(user, chat) {
+  if (!isOwner(user)) return say(chat, '🔒 Снять блокировку входа может только владелец.', MENU);
+  const n = require('./loginguard').create(store.db).unlock();
+  let crm = 'не удалось связаться с CRM';
+  try {
+    const r = await fetch('http://127.0.0.1:3100/api/internal/unlock', { method: 'POST', headers: { 'x-crm': '1', 'x-internal-token': process.env.INTERNAL_TOKEN || '' }, signal: AbortSignal.timeout(5000) });
+    const j = await r.json().catch(() => ({}));
+    crm = r.ok ? `снято (${j.cleared || 0} записей)` : 'ошибка ' + r.status;
+  } catch (e) { crm = 'не удалось связаться с CRM: ' + e.message; }
+  store.log.add(user.login, 'через Telegram снял блокировку входа (админка: ' + n + ', CRM: ' + crm + ')');
+  return say(chat, `🔓 Блокировка входа снята.
+Админка: снято (${n} записей)
+CRM: ${esc(crm)}`, MENU);
 }
 
 function sayHelp(user, chat, lang) {
@@ -181,7 +229,7 @@ function sayHelp(user, chat, lang) {
     (v ? '\n\n🎤 Дауыспен де айтуға болады: «Сервер қалай?», «Түнде не болды?», «Бэкап жаса», «Таңғы есепті өшір».' : ''), MENU);
   return say(chat, `Здравствуйте, ${esc(user.name || user.login)}! Это бот сервера «Кит».\n\n` +
     '📊 <b>Статус</b> — работает ли сайт, память, диск, сертификат\n💾 <b>Бэкап</b> — сделать копию базы сейчас\n' +
-    '📂 <b>Бэкапы</b> — последние копии\n🔔 <b>Уведомления</b> — тревоги и ежедневный отчёт' +
+    '📂 <b>Бэкапы</b> — последние копии\n🔔 <b>Уведомления</b> — тревоги и ежедневный отчёт\n🔓 <b>Снять блокировку входа</b> — если вход в админку или CRM заблокирован после неверных паролей (только владелец)' +
     (v ? '\n\n🎤 Можно голосом или своими словами, по-русски или по-казахски: «Как сервер?», «Что было ночью?», «Сделай бэкап», «Когда был последний бэкап?», «Выключи утренний отчёт».' : ''), MENU);
 }
 
@@ -315,6 +363,22 @@ async function onCallback(cq) {
   const user = chat && userOf(chat);
   if (!user) { await answer('Нет доступа'); return; }
   let m;
+  if ((m = /^lr:(ok|no):([a-f0-9]{16,40})$/.exec(data))) {
+    if (!isOwner(user)) { await answer('Подтверждает только владелец'); return; }
+    const r = approvals.decide(m[2], m[1] === 'ok', user.login);
+    const base = esc(msg.text || '');
+    if (!r) { await answer('Запрос уже обработан или устарел'); return edit(msg, base + '\n\n⌛ Запрос устарел или уже обработан.').catch(() => {}); }
+    store.log.add(user.login, (m[1] === 'ok' ? 'подтвердил' : 'отклонил') + ' в Telegram вход ' + r.login + ' (' + r.app + ', ' + r.ip + ')');
+    await answer(m[1] === 'ok' ? 'Вход разрешён' : 'Вход отклонён');
+    return edit(msg, base + (m[1] === 'ok' ? '\n\n✅ Вы подтвердили: это вы. Устройство запомнено на год.' : '\n\n⛔ Вход отклонён. Если это были не вы — смените пароль.')).catch(() => {});
+  }
+  if ((m = /^lk:(admin|crm):(\d+)$/.exec(data))) {
+    if (!isOwner(user)) { await answer('Только владелец'); return; }
+    let res; try { res = await revokeEverywhere(m[1], Number(m[2])); } catch (e) { res = e.message; }
+    store.log.add(user.login, 'в Telegram закрыл все входы пользователя №' + m[2] + ' (' + m[1] + '): ' + res);
+    await answer(res === 'ok' ? 'Все входы закрыты' : 'Не получилось: ' + res);
+    return edit(msg, esc(msg.text || '') + (res === 'ok' ? '\n\n⛔ Все входы этого пользователя закрыты, устройства забыты. Смените пароль.' : '\n\n⚠️ Не получилось: ' + esc(res))).catch(() => {});
+  }
   if (data === 'status') { await answer('Обновлено'); return sendStatus(chat, msg); }
   if ((m = /^flag:(alerts|daily)$/.exec(data))) {
     store.srv.setFlag(chat, m[1], !user[m[1]]);
@@ -424,4 +488,4 @@ function startMonitor() {
 }
 function stopMonitor() { if (monitorTimer) clearInterval(monitorTimer); monitorTimer = null; }
 
-module.exports = { start, stop, configure, info, connectLink, checkNow, notifyOwners, _test: { active, runCommand, voiceAlarm } };
+module.exports = { start, stop, configure, info, connectLink, checkNow, notifyOwners, loginAlert, approvals, _test: { active, runCommand, voiceAlarm } };

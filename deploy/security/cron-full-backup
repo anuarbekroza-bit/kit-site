@@ -1,0 +1,3 @@
+# Полная ночная копия системы «Кит» (04:00 по Астане = 23:00 UTC), хранится 14
+MAILTO=""
+0 23 * * * root /usr/local/sbin/full-backup.sh >>/var/log/full-backup.log 2>&1

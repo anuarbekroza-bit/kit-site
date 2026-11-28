@@ -101,10 +101,13 @@ const SECTIONS = [
 
 // Уровни доступа. sections: '*' — все разделы контента.
 const ROLES = {
-  owner: { label: 'Владелец', desc: 'Всё: контент, сотрудники, журнал действий', sections: '*', users: true, log: true },
-  admin: { label: 'Администратор', desc: 'Весь контент сайта, журнал действий', sections: '*', users: false, log: true },
-  manager: { label: 'Менеджер', desc: 'Только товары, разделы каталога и фото', sections: ['products', 'categories', 'gallery'], users: false, log: false },
+  owner: { label: 'Владелец', desc: 'Всё: контент, сотрудники, журнал действий', sections: '*', users: true, log: true, orders: true },
+  admin: { label: 'Администратор', desc: 'Весь контент сайта, журнал действий', sections: '*', users: false, log: true, orders: true },
+  manager: { label: 'Менеджер', desc: 'Только товары, разделы каталога и фото', sections: ['products', 'categories', 'gallery'], users: false, log: false, orders: false },
 };
+
+// заявки с сайта (имена и телефоны клиентов) — только владелец и администратор
+function canOrders(role) { return !!(ROLES[role] && ROLES[role].orders); }
 
 function canEdit(role, key) {
   const r = ROLES[role];
@@ -112,4 +115,4 @@ function canEdit(role, key) {
   return r.sections === '*' || r.sections.includes(key);
 }
 
-module.exports = { SECTIONS, ROLES, canEdit, byKey: Object.fromEntries(SECTIONS.map(s => [s.key, s])) };
+module.exports = { SECTIONS, ROLES, canEdit, canOrders, byKey: Object.fromEntries(SECTIONS.map(s => [s.key, s])) };

@@ -35,6 +35,22 @@ if (cmd === 'init') {
   process.exit(store.users.owners() > 0 ? 0 : 1);
 } else if (cmd === 'render') {
   process.stdout.write(require('./site').render(store.getAll(), { baseUrl: process.env.SITE_URL || 'https://kit.r-agent.kz' }));
+} else if (cmd === 'device-ok') {
+  const ap = require('./approvals').create(store.db);
+  const w = ap.waiting();
+  if (!w.length) { console.log('Нет входов, которые ждут подтверждения (запрос живёт 10 минут — начните вход заново).'); process.exit(0); }
+  for (const r of w) console.log('Подтверждаю: ' + (r.app === 'crm' ? 'CRM' : 'админка') + ', ' + r.login + ', ' + require('./devices').label(r.ua) + ', ' + r.ip);
+  ap.approveAllWaiting('консоль сервера');
+  store.log.add('сервер', 'вход подтверждён через консоль (' + w.length + ')');
+} else if (cmd === '2fa-off') {
+  const u = store.users.byLogin(String(process.argv[3] || ''));
+  if (!u) { console.error('Админка: логин не найден'); process.exit(1); }
+  const tfa = require('./twofa').create(store.db, '', 'Админка Кит');
+  tfa.disable(u.id); store.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  store.log.add('сервер', 'Google Authenticator сброшен через консоль для ' + u.login);
+  console.log('Админка: Google Authenticator сброшен для ' + u.login + ' — при следующем входе настройте заново');
+} else if (cmd === 'unlock') {
+  console.log('Админка: блокировка входа снята (' + require('./loginguard').create(store.db).unlock() + ' записей)');
 } else if (cmd === 'backup') {
   console.log(store.backup());
 } else if (cmd === 'wa-key') {
@@ -44,5 +60,5 @@ if (cmd === 'init') {
   wa.setKey(key, 'сервер').then(k => { console.log('Ключ Evolution API: ' + (k.keyOk ? 'сохранён (зашифрован)' : 'не сохранён')); process.exit(k.keyOk ? 0 : 1); })
     .catch(e => { console.error('Ключ не сохранён: ' + e.message); process.exit(1); });
 } else {
-  console.log('Команды: init | owner | setup-link | has-owner | render | backup | wa-key');
+  console.log('Команды: init | owner | setup-link | has-owner | render | backup | unlock | device-ok | 2fa-off <логин> | wa-key');
 }

@@ -36,6 +36,13 @@ if ! grep -q '^CRM_SECRET_KEY=' "$ENV_FILE"; then
 else
   echo "   Уже есть"
 fi
+# общий служебный токен «бот сервера ↔ CRM» (вход через Telegram, снятие блокировки входа). Один и тот же в обоих файлах.
+if ! grep -q '^INTERNAL_TOKEN=' "$ENV_FILE"; then
+  TOK=$(grep -m1 '^INTERNAL_TOKEN=' /etc/kit/kit.env 2>/dev/null | cut -d= -f2- || true)
+  [ -n "$TOK" ] || TOK=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")
+  echo "INTERNAL_TOKEN=$TOK" >> "$ENV_FILE"; unset TOK
+  echo "   Служебный токен связи с ботом сервера создан"
+fi
 if ! grep -q '^CRM_WA_HOOK_SECRET=' "$ENV_FILE"; then
   echo "CRM_WA_HOOK_SECRET=$(node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))")" >> "$ENV_FILE"
   echo "   Создан секрет для приёма сообщений WhatsApp"
