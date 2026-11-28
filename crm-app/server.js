@@ -13,6 +13,19 @@ const responder = require('./responder');
 const guard = require('./loginguard').create(db);
 const tfa = require('./twofa').create(db, process.env.CRM_SECRET_KEY, 'CRM Кит');
 const devs = require('./devices').create(db);
+// журнал просмотров карточек клиентов: кто, когда, какого клиента, с какого адреса. Видит только владелец.
+db.exec(`CREATE TABLE IF NOT EXISTS client_views (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, user_id INTEGER NOT NULL, user_name TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT '', client_id INTEGER NOT NULL, via TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '');
+  CREATE INDEX IF NOT EXISTS client_views_at ON client_views(at);
+  CREATE INDEX IF NOT EXISTS client_views_uc ON client_views(user_id, client_id, at);`);
+function logView(user, clientId, via, ip) {
+  if (!clientId) return;
+  // чат обновляется каждые 3 секунды — одну и ту же карточку одного сотрудника пишем не чаще раза в 10 минут
+  const recent = db.prepare('SELECT 1 FROM client_views WHERE user_id = ? AND client_id = ? AND at > ?').get(user.id, clientId, Date.now() - 10 * 60e3);
+  if (recent) return;
+  db.prepare('INSERT INTO client_views (at, user_id, user_name, role, client_id, via, ip) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(Date.now(), user.id, String(user.name || ''), user.role, clientId, via, String(ip || '').slice(0, 64));
+}
 const devCookie = (t, maxAge) => `crm_dev=${t}; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 // связь с ботом сервера (он живёт в приложении сайта на этом же сервере)
 async function kitInternal(method, p, body) {
@@ -821,6 +834,12 @@ async function api(req, res, url) {
 
   if (p === '/reports' && method === 'GET') return send(res, 200, report(user, url.searchParams.get('period')));
 
+  if (p === '/audit/views' && method === 'GET') {
+    need(user, 'staff');
+    const rows = db.prepare(`SELECT v.at, v.user_name, v.role, v.via, v.ip, c.name AS client FROM client_views v LEFT JOIN clients c ON c.id = v.client_id
+      ORDER BY v.at DESC LIMIT 300`).all();
+    return send(res, 200, { views: rows.map((r) => ({ at: new Date(r.at + 5 * 3600e3).toISOString().slice(0, 16).replace('T', ' '), user: r.user_name, role: ROLE_NAMES[r.role] || r.role, via: r.via, ip: r.ip, client: r.client || '—' })) });
+  }
   if (p === '/users' && method === 'GET') return send(res, 200, listUsers(user));
   if (p === '/users' && method === 'POST') return send(res, 200, saveUser(user, body));
   if ((m = p.match(/^\/users\/(\d+)$/)) && method === 'PUT') return send(res, 200, saveUser(user, body, Number(m[1])));
@@ -876,7 +895,7 @@ async function api(req, res, url) {
 
   // ---------- «Чаты» ----------
   if (p === '/chats' && method === 'GET') { need(user, 'chats'); return send(res, 200, listChats(user, url.searchParams.get('tab'), url.searchParams.get('q'))); }
-  if ((m = p.match(/^\/chats\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); return send(res, 200, chatView(user, Number(m[1]))); }
+  if ((m = p.match(/^\/chats\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); const v = chatView(user, Number(m[1])); logView(user, v.client && v.client.id, 'чат', ip); return send(res, 200, v); }
   if ((m = p.match(/^\/chats\/(\d+)\/read$/)) && method === 'POST') { need(user, 'chats'); return send(res, 200, markRead(user, Number(m[1]), body.last_id)); }
   if (p === '/templates' && method === 'GET') { need(user, 'chats'); return send(res, 200, { templates: listTemplates(), canEdit: can(user, 'chatsAll') }); }
   if (p === '/templates' && method === 'POST') { need(user, 'chatsAll'); return send(res, 200, saveTemplate(body)); }
@@ -889,7 +908,7 @@ async function api(req, res, url) {
 
   // ---------- чаты WhatsApp: сделки и переписка ----------
   if (p === '/deals' && method === 'GET') { need(user, 'chats'); return send(res, 200, listDeals(user, url.searchParams.get('tab'))); }
-  if ((m = p.match(/^\/deals\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); return send(res, 200, dealView(user, Number(m[1]))); }
+  if ((m = p.match(/^\/deals\/(\d+)$/)) && method === 'GET') { need(user, 'chats'); const v = dealView(user, Number(m[1])); logView(user, v.client && v.client.id, 'сделка', ip); return send(res, 200, v); }
   if ((m = p.match(/^\/deals\/(\d+)\/take$/)) && method === 'POST') {
     need(user, 'chats');
     const r = wrap(() => chats.take(user, Number(m[1])));

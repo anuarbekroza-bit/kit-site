@@ -397,6 +397,8 @@ async function admin(req, res, url) {
     return json(res, 200, { codes });
   }
   if (p === '/admin/api/orders' && req.method === 'GET') {
+    // журнал: кто открывал заявки с сайта (имена и телефоны клиентов) — не чаще раза в 10 минут на сотрудника
+    if (!store.db.prepare("SELECT 1 FROM log WHERE user = ? AND action = 'открыл заявки с сайта' AND at > datetime('now', '-10 minutes')").get(sess.login)) store.log.add(sess.login, 'открыл заявки с сайта');
     return json(res, 200, { data: store.orders.list(300), statuses: store.ORDER_STATUS });
   }
   if ((m = /^\/admin\/api\/orders\/(\d+)$/.exec(p)) && req.method === 'PUT') {

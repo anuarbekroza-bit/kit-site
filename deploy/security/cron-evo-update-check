@@ -1,0 +1,3 @@
+# Раз в неделю (понедельник 10:00 по Астане = 05:00 UTC): вышла ли новая версия Evolution API → сообщение владельцу
+MAILTO=""
+0 5 * * 1 root /usr/local/sbin/evo-update-check.sh >>/var/log/evo-update-check.log 2>&1

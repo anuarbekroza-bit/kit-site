@@ -19,6 +19,8 @@ server {
     # Заглушка лежит в /var/www/crm — на случай отката заменить блок ниже на:
     # root /var/www/crm; index index.html; location / { try_files $uri $uri/ =404; }
     limit_req zone=kit_all burst=40 nodelay;
+    # скрытые служебные файлы (.git, .env, .gitignore…) не отдаются; папка для сертификатов — открыта
+    location ~ /\.(?!well-known/) { return 404; }
     # служебный адрес CRM — только изнутри сервера
     location /api/internal/ { return 404; }
     location ~ ^/api/(login|2fa)$ {

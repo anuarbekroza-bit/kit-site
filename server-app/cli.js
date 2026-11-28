@@ -35,6 +35,16 @@ if (cmd === 'init') {
   process.exit(store.users.owners() > 0 ? 0 : 1);
 } else if (cmd === 'render') {
   process.stdout.write(require('./site').render(store.getAll(), { baseUrl: process.env.SITE_URL || 'https://kit.r-agent.kz' }));
+} else if (cmd === 'notify-owners') {
+  // сообщение владельцу в бот сервера (текст — из stdin). Для служебных проверок по расписанию.
+  const text = fs.readFileSync(0, 'utf8').trim().slice(0, 3500);
+  const token = store.meta.get('srv_bot_token');
+  const chats = store.srv.links().filter(l => l.role === 'owner').map(l => l.chat_id);
+  if (!text || !token || !chats.length) { console.error('Нечего или некуда отправлять (нет текста, токена бота сервера или подключённого владельца)'); process.exit(1); }
+  Promise.all(chats.map(chat => fetch(`https://api.telegram.org/bot${token}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true }), signal: AbortSignal.timeout(20000) }).then(r => r.json())))
+    .then(rs => { const ok = rs.filter(r => r.ok).length; console.log('Отправлено владельцу: ' + ok + ' из ' + rs.length); process.exit(ok ? 0 : 1); })
+    .catch(e => { console.error('Не отправлено: ' + e.message); process.exit(1); });
 } else if (cmd === 'device-ok') {
   const ap = require('./approvals').create(store.db);
   const w = ap.waiting();
@@ -60,5 +70,5 @@ if (cmd === 'init') {
   wa.setKey(key, 'сервер').then(k => { console.log('Ключ Evolution API: ' + (k.keyOk ? 'сохранён (зашифрован)' : 'не сохранён')); process.exit(k.keyOk ? 0 : 1); })
     .catch(e => { console.error('Ключ не сохранён: ' + e.message); process.exit(1); });
 } else {
-  console.log('Команды: init | owner | setup-link | has-owner | render | backup | unlock | device-ok | 2fa-off <логин> | wa-key');
+  console.log('Команды: init | owner | setup-link | has-owner | render | backup | unlock | device-ok | notify-owners | 2fa-off <логин> | wa-key');
 }
