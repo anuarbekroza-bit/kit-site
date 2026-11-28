@@ -80,8 +80,9 @@ h1{font-size:26px;margin:0 0 6px}
 }
 `;
 
-function loginPage(err) {
-  const msg = err === 'bad' ? 'Неверный логин или пароль' : err === 'blocked' ? 'Слишком много попыток. Подождите 15 минут.' : '';
+function loginPage(err, mins) {
+  const msg = err === 'bad' ? 'Неверный логин или пароль' : err === 'blocked' ? 'Слишком много неверных попыток. Подождите ' + (mins > 0 && mins < 1000 ? mins : 15) + ' мин.' :
+    err === 'setdone' ? 'Логин и пароль сохранены. Войдите.' : err === 'expired' ? 'Время на ввод кода вышло. Войдите заново.' : err === 'codes' ? 'Слишком много неверных кодов. Войдите заново.' : '';
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Вход — админка «Кит»</title><meta name="robots" content="noindex"><style>${CSS}
 .login{max-width:380px;margin:12vh auto;padding:0 16px}
@@ -93,6 +94,77 @@ ${msg ? `<div style="color:var(--err);font-weight:600">${esc(msg)}</div>` : ''}
 <label class="f">Пароль<input type="password" name="password" autocomplete="current-password" required></label>
 <button class="btn btn-main" type="submit">Войти</button>
 </form></div></body></html>`;
+}
+
+function shellPage(title, body) {
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)} — админка «Кит»</title><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><style>${CSS}
+.login{max-width:440px;margin:8vh auto;padding:0 16px}.hint{color:var(--muted,#667);font-size:14px;line-height:1.45}
+.qr{display:flex;justify-content:center;background:#fff;border-radius:12px;padding:8px}.key{font-family:ui-monospace,Menlo,monospace;font-size:15px;letter-spacing:.04em;word-break:break-all;background:var(--bg);padding:8px 10px;border-radius:8px}
+.codes{display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-family:ui-monospace,Menlo,monospace;font-size:17px;background:var(--bg);padding:12px 16px;border-radius:10px}
+.code-in{font-size:24px;letter-spacing:.3em;text-align:center}
+</style></head><body><div class="login">
+<div class="brand" style="justify-content:center;padding-bottom:20px"><i>🐋</i>Админка «Кит»</div>
+${body}
+</div></body></html>`;
+}
+function twofaPage({ err }) {
+  return shellPage('Код подтверждения', `<form method="post" action="/admin/2fa" class="box">
+<b style="font-size:18px">Код из Google Authenticator</b>
+<p class="hint" style="margin:0">Откройте приложение Google Authenticator и введите 6 цифр для «Админка Кит». Нет телефона под рукой — введите один из резервных кодов.</p>
+${err ? `<div style="color:var(--err);font-weight:600">Неверный код. Попробуйте ещё раз.</div>` : ''}
+<label class="f">Код<input class="code-in" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" required autofocus></label>
+<button class="btn btn-main" type="submit">Войти</button>
+<a class="hint" href="/admin/login">← Ввести логин заново</a>
+</form>`);
+}
+function enrollPage({ svg, secret, login, err }) {
+  return shellPage('Настройка Google Authenticator', `<form method="post" action="/admin/2fa" class="box">
+<b style="font-size:18px">Включите вход с кодом</b>
+<p class="hint" style="margin:0">Теперь после пароля нужен ещё код из телефона. Это защищает админку, даже если пароль узнают.</p>
+<ol class="hint" style="margin:0;padding-left:20px">
+<li>Установите на телефон <b>Google Authenticator</b> (App Store или Google Play).</li>
+<li>В приложении нажмите <b>«+»</b> → <b>«Сканировать QR-код»</b> и наведите камеру на код ниже.</li>
+<li>Введите 6 цифр, которые появятся в приложении.</li></ol>
+<div class="qr">${svg}</div>
+<details class="hint"><summary>Не получается отсканировать? Ввести ключ вручную</summary>
+<p style="margin:6px 0">В приложении: «+» → «Ввести ключ настройки». Аккаунт: <b>${esc(login)}</b>, ключ:</p><div class="key">${esc(secret)}</div></details>
+${err ? `<div style="color:var(--err);font-weight:600">Код не подошёл. Проверьте, что время на телефоне выставлено автоматически, и введите свежий код.</div>` : ''}
+<label class="f">6 цифр из приложения<input class="code-in" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9 ]{6,7}" required></label>
+<button class="btn btn-main" type="submit">Подтвердить</button>
+</form>`);
+}
+function backupCodesPage({ codes, first, next }) {
+  return shellPage('Резервные коды', `<div class="box">
+<b style="font-size:18px">${first ? 'Google Authenticator включён ✓' : 'Новые резервные коды'}</b>
+<p class="hint" style="margin:0"><b>Сохраните эти 10 резервных кодов</b> — перепишите на бумагу или сохраните в надёжном месте. Каждый код срабатывает один раз вместо 6 цифр, если телефона нет под рукой. Больше они показаны не будут.</p>
+<div class="codes">${codes.map(c => `<span>${esc(c)}</span>`).join('')}</div>
+<a class="btn btn-main" href="${esc(next || '/admin/')}" style="text-align:center;text-decoration:none">Я сохранила коды — дальше</a>
+</div>`);
+}
+
+function deviceWaitPage({ nosend }) {
+  return shellPage('Подтвердите вход', `<div class="box">
+<b style="font-size:18px">Подтвердите вход в Telegram</b>
+<p class="hint" style="margin:0">Это устройство входит впервые. Владельцу в бот <b>@serverroza_bot</b> пришло сообщение — нажмите там <b>«✅ Это я»</b>. Страница откроется сама. Ждём до 10 минут.</p>
+${nosend ? `<p style="color:var(--err);margin:0">Сообщение в Telegram не отправилось. Владелец может подтвердить вход на сервере командой <b>sudo kit-device-ok</b>.</p>` : ''}
+<div id="st" class="hint">⏳ Ждём подтверждения…</div>
+<a class="hint" href="/admin/login">← Отменить</a>
+</div>
+<script>
+(function(){
+  var st = document.getElementById('st');
+  function tick(){
+    fetch('/admin/device/status', {credentials:'same-origin', cache:'no-store'}).then(function(r){ return r.json(); }).then(function(j){
+      if (j.ok) { st.textContent = '✅ Подтверждено, входим…'; location.href = '/admin/'; return; }
+      if (j.denied) { st.textContent = '⛔ Вход отклонён владельцем.'; return; }
+      if (j.expired) { st.innerHTML = '⌛ Время вышло. <a href="/admin/login">Войти заново</a>'; return; }
+      setTimeout(tick, 3000);
+    }).catch(function(){ setTimeout(tick, 5000); });
+  }
+  setTimeout(tick, 2000);
+})();
+</script>`);
 }
 
 function setupPage({ token, err, hasOwner, login }) {
@@ -171,12 +243,12 @@ function renderSide(){
     side.appendChild(h('button', {'class':'nav-item' + (state.view === s.key ? ' on' : ''), onclick: function(){ go(s.key); }}, [s.icon + ' ' + s.label]));
   });
   side.appendChild(h('div', {'class':'nav-sep'}));
-  side.appendChild(h('button', {'class':'nav-item' + (state.view === 'orders' ? ' on' : ''), onclick: function(){ go('orders'); }}, ['📨 Заявки с сайта']));
+  if (U.orders) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'orders' ? ' on' : ''), onclick: function(){ go('orders'); }}, ['📨 Заявки с сайта']));
   side.appendChild(h('button', {'class':'nav-item' + (state.view === 'bot' ? ' on' : ''), onclick: function(){ go('bot'); }}, ['🤖 Telegram-бот']));
   if (U.log) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'server' ? ' on' : ''), onclick: function(){ go('server'); }}, ['🖥 Сервер']));
   if (U.users) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'users' ? ' on' : ''), onclick: function(){ go('users'); }}, ['👥 Сотрудники и доступ']));
   if (U.log) side.appendChild(h('button', {'class':'nav-item' + (state.view === 'log' ? ' on' : ''), onclick: function(){ go('log'); }}, ['📜 Журнал действий']));
-  side.appendChild(h('button', {'class':'nav-item' + (state.view === 'me' ? ' on' : ''), onclick: function(){ go('me'); }}, ['🔑 Мой пароль']));
+  side.appendChild(h('button', {'class':'nav-item' + (state.view === 'me' ? ' on' : ''), onclick: function(){ go('me'); }}, ['🔑 Вход и безопасность']));
   side.appendChild(h('a', {'class':'nav-item', href: B.siteUrl, target:'_blank', rel:'noopener'}, ['🌐 Открыть сайт ↗']));
   var form = h('form', {method:'post', action:'/admin/logout'}, [h('button', {'class':'btn btn-sm', type:'submit'}, ['Выйти'])]);
   side.appendChild(h('div', {'class':'me'}, [h('div', null, [h('b', {text: U.name || U.login}), ' · ', h('span', {'class':'pill', text: U.roleLabel})]), form]));
@@ -189,7 +261,7 @@ function go(view){
   var sec = B.sections.filter(function(s){ return s.key === view; })[0];
   if (sec) return openSection(sec);
   $('#bar').hidden = true;
-  if (view === 'orders') return openOrders();
+  if (view === 'orders') return U.orders ? openOrders() : go('me');
   if (view === 'bot') return openBot();
   if (view === 'server') return openServer();
   if (view === 'users') return openUsers();
@@ -726,7 +798,26 @@ function openLog(){
 // ---------- мой пароль ----------
 function openMe(){
   var view = $('#view'); view.innerHTML = '';
-  view.appendChild(h('h1', {text:'🔑 Мой пароль'}));
+  view.appendChild(h('h1', {text:'🔑 Вход и безопасность'}));
+  var tfaBox = h('div', {'class':'box', style:'max-width:420px;margin-bottom:16px'}, [h('div', {text:'Загрузка…'})]);
+  view.appendChild(tfaBox);
+  api('GET', '/me/2fa').then(function(s){
+    tfaBox.innerHTML = '';
+    tfaBox.appendChild(h('b', {text: s.enabled ? 'Google Authenticator: включён ✓' : 'Google Authenticator: не включён'}));
+    if (!s.enabled) return;
+    tfaBox.appendChild(h('div', {'class':'hint', text: 'Резервных кодов осталось: ' + s.backupLeft + ' из 10. Новые коды заменят старые.'}));
+    var code = h('input', {type:'text', inputmode:'numeric', autocomplete:'one-time-code', maxlength:'6', placeholder:'6 цифр из приложения'});
+    var res = h('div');
+    tfaBox.appendChild(h('label', {'class':'f'}, ['Код из Google Authenticator', code]));
+    tfaBox.appendChild(h('button', {'class':'btn', type:'button', onclick: function(){
+      api('POST', '/me/2fa/backup', {code: code.value}).then(function(j){
+        code.value = ''; res.innerHTML = '';
+        res.appendChild(h('div', {'class':'hint', html: null, text:'Сохраните коды — больше они показаны не будут:'}));
+        res.appendChild(h('div', {style:'display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;font-family:ui-monospace,Menlo,monospace;font-size:16px;background:var(--bg);padding:10px 14px;border-radius:10px'}, j.codes.map(function(c){ return h('span', {text:c}); })));
+      }).catch(function(e){ res.textContent = e.message; });
+    }}, ['Новые резервные коды']));
+    tfaBox.appendChild(res);
+  }).catch(function(e){ tfaBox.textContent = e.message; });
   var cur = h('input', {type:'password', autocomplete:'current-password'}), nw = h('input', {type:'password', autocomplete:'new-password'}), nw2 = h('input', {type:'password', autocomplete:'new-password'});
   var out = h('div', {'class':'hint'});
   view.appendChild(h('div', {'class':'box', style:'max-width:420px'}, [
@@ -738,9 +829,9 @@ function openMe(){
 }
 
 var start = (location.hash || '').slice(1);
-var allowed = U.sections.concat(['orders', 'bot'], U.users ? ['users'] : [], U.log ? ['log', 'server'] : [], ['me']);
+var allowed = U.sections.concat(U.orders ? ['orders'] : [], ['bot'], U.users ? ['users'] : [], U.log ? ['log', 'server'] : [], ['me']);
 go(allowed.indexOf(start) >= 0 ? start : (U.sections[0] || 'me'));
 })();
 `;
 
-module.exports = { setupPage, loginPage, appPage };
+module.exports = { setupPage, loginPage, appPage, twofaPage, enrollPage, backupCodesPage, deviceWaitPage };

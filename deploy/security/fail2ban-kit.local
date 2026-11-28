@@ -1,0 +1,20 @@
+# Защита сервера «Кит»: 5 неудачных входов по SSH за 10 минут → бан адреса на 1 час.
+# Бан действует через файрвол ufw. Снять бан: sudo fail2ban-client set sshd unbanip <адрес>
+# Кладётся в /etc/fail2ban/jail.d/kit.local
+[DEFAULT]
+banaction = ufw
+backend = systemd
+# На сервере сюда добавлен ещё адрес компьютера, через который работает my-server,
+# чтобы случайно не забанить себя (в репозиторий не выкладывается).
+ignoreip = 127.0.0.1/8 ::1
+findtime = 10m
+bantime = 1h
+maxretry = 5
+
+[sshd]
+enabled = true
+port = 22
+# aggressive — ловит и боты, которые перебирают ключи (вход по паролю на сервере выключен)
+mode = aggressive
+# в Ubuntu 24.04 служба называется ssh.service, а не sshd.service
+journalmatch = _SYSTEMD_UNIT=ssh.service

@@ -49,6 +49,14 @@ if (cmd === 'owner') {
   const all = fs.readdirSync(BACKUP_DIR).filter((f) => /^crm-.*\.db$/.test(f)).sort();
   for (const f of all.slice(0, Math.max(0, all.length - KEEP))) fs.unlinkSync(path.join(BACKUP_DIR, f));
   console.log(`Копия: ${file}`);
+} else if (cmd === '2fa-off') {
+  const u = db.prepare('SELECT id, login FROM users WHERE login = ?').get(String(arg || '').toLowerCase());
+  if (!u) { console.error('CRM: логин не найден'); process.exit(1); }
+  require('./twofa').create(db, '', 'CRM Кит').disable(u.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  console.log('CRM: Google Authenticator сброшен для ' + u.login + ' — при следующем входе настройте заново');
+} else if (cmd === 'unlock') {
+  console.log('CRM: блокировка входа снята (' + require('./loginguard').create(db).unlock() + ' записей)');
 } else if (cmd === 'clear-demo') {
   if (!isDemo()) { console.log('Демо-данных нет.'); process.exit(0); }
   tx(() => {
@@ -65,6 +73,6 @@ if (cmd === 'owner') {
   wa.setKey(key, 'сервер').then((k) => { console.log('Ключ Evolution API: ' + (k.keyOk ? 'сохранён (зашифрован)' : 'не сохранён')); process.exit(k.keyOk ? 0 : 1); })
     .catch((e) => { console.error('Ключ не сохранён: ' + e.message); process.exit(1); });
 } else {
-  console.log('Команды: owner "Имя" | invite <id> | backup | clear-demo | wa-key');
+  console.log('Команды: owner "Имя" | invite <id> | backup | unlock | 2fa-off <логин> | clear-demo | wa-key');
   process.exit(cmd ? 1 : 0);
 }

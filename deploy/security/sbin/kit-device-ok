@@ -1,0 +1,4 @@
+#!/bin/bash
+# Подтвердить вход с нового устройства (если Telegram недоступен). Запуск: sudo kit-device-ok
+# Подтверждает все входы в админку и CRM, которые сейчас ждут (запрос живёт 10 минут).
+cd /opt/kit-app && sudo -u kit env KIT_DATA=/var/lib/kit /usr/bin/node --disable-warning=ExperimentalWarning cli.js device-ok

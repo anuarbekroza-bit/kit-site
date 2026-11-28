@@ -1,0 +1,4 @@
+#!/bin/bash
+# Снять блокировку входа в админку и CRM (после неверных паролей). Запуск: sudo kit-unlock
+cd /opt/kit-app && sudo -u kit env KIT_DATA=/var/lib/kit /usr/bin/node --disable-warning=ExperimentalWarning cli.js unlock
+cd /opt/crm-app && sudo -u crm env CRM_DATA=/var/lib/crm /usr/bin/node --disable-warning=ExperimentalWarning cli.js unlock
